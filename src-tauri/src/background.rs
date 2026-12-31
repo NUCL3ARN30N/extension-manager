@@ -10,6 +10,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
+use crate::app_update;
 use crate::manager::{Data, Manager, now};
 
 const RETRY: Duration = Duration::from_secs(15 * 60);
@@ -91,6 +92,9 @@ fn check_and_notify(app: &AppHandle) {
     if let Err(e) = manager.check_all(before.settings.auto_install) {
         eprintln!("check: {e:?}");
     }
+    if let Err(e) = app_update::check(&manager) {
+        eprintln!("app update: {e:?}");
+    }
     let _ = app.emit("changed", ());
 
     let focused = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
@@ -98,6 +102,10 @@ fn check_and_notify(app: &AppHandle) {
         return;
     }
     let after = manager.data();
+    if after.app_update.is_some() && after.app_update != before.app_update {
+        let body = text("A new version is available.", "Eine neue Version ist verfügbar.");
+        let _ = app.notification().builder().title("Extension Manager").body(body).show();
+    }
     for extension in &after.extensions {
         let old = before.extensions.iter().find(|e| e.repo == extension.repo);
         let has_new_update = !extension.updates.is_empty()

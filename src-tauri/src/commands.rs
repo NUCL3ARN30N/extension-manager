@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::app_update;
 use crate::background;
 use crate::error::{Result, err};
 use crate::github::Browser;
@@ -15,6 +16,7 @@ use crate::system::{self, FirefoxBrowser};
 pub struct View {
     #[serde(flatten)]
     data: Data,
+    version: &'static str,
     language: &'static str,
     firefox_browsers: Vec<FirefoxBrowser>,
 }
@@ -22,6 +24,7 @@ pub struct View {
 fn view(manager: &Manager) -> Result<View> {
     Ok(View {
         data: manager.data(),
+        version: app_update::VERSION,
         language: if background::is_german() { "de" } else { "en" },
         firefox_browsers: system::firefox_browsers(),
     })
@@ -42,6 +45,9 @@ pub fn add(manager: State<Manager>, input: String) -> Result<View> {
 #[tauri::command(async)]
 pub fn check(manager: State<Manager>) -> Result<View> {
     manager.check_all(false)?;
+    if let Err(e) = app_update::check(&manager) {
+        eprintln!("app update: {e:?}");
+    }
     view(&manager)
 }
 
@@ -105,6 +111,19 @@ pub fn open_repo(app: AppHandle, manager: State<Manager>, repo: String) -> Resul
     app.opener()
         .open_url(format!("https://github.com/{repo}/releases"), None::<&str>)
         .map_err(|e| err("io", e))
+}
+
+#[tauri::command(async)]
+pub fn check_app(manager: State<Manager>) -> Result<View> {
+    app_update::check(&manager)?;
+    view(&manager)
+}
+
+/// Quits the app if an installer was started.
+#[tauri::command(async)]
+pub fn update_app(app: AppHandle, manager: State<Manager>) -> Result<View> {
+    app_update::install(&app)?;
+    view(&manager)
 }
 
 /// Opens the add-on in Firefox, which then asks whether to install it.

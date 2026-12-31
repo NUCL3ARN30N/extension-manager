@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_update;
 use crate::error::{Error, Result, err};
 use crate::github::{self, Browser};
 use crate::package::{Package, copy_dir, remove_dir};
@@ -89,6 +90,8 @@ pub struct Data {
     pub extensions: Vec<Extension>,
     /// Unix time in seconds
     pub last_check: u64,
+    /// Newer version of the app itself, found by the last check
+    pub app_update: Option<String>,
 }
 
 pub struct Manager {
@@ -152,6 +155,8 @@ impl Manager {
     /// A copy of the current state with the package paths filled in.
     pub fn data(&self) -> Data {
         let mut data = lock(&self.data).clone();
+        // Outdated once the update is installed
+        data.app_update.take_if(|version| !app_update::is_newer(version));
         for extension in &mut data.extensions {
             for (browser, package) in &mut extension.packages {
                 package.path = package_path(&data.settings.storage, &extension.repo, *browser);
@@ -179,6 +184,18 @@ impl Manager {
                 *slot = extension;
             }
         })
+    }
+
+    pub fn set_app_update(&self, version: Option<String>) -> Result<()> {
+        if lock(&self.data).app_update == version {
+            return Ok(());
+        }
+        self.change(|data| data.app_update = version)
+    }
+
+    /// Waits for running work and blocks new work until the result is dropped.
+    pub fn pause(&self) -> MutexGuard<'_, ()> {
+        lock(&self.work)
     }
 
     pub fn package_path(&self, repo: &str, browser: Browser) -> Result<PathBuf> {

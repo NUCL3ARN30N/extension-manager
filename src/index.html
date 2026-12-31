@@ -15,6 +15,11 @@
   </header>
 
   <main id="main">
+    <div class="card row" id="appUpdate" hidden>
+      <span>Extension Manager<small class="new"></small></span>
+      <button class="btn filled small ripple" type="button"><span class="msr" aria-hidden="true">download</span><span data-i18n="update"></span></button>
+    </div>
+
     <form id="add">
       <input class="field" id="repo" type="text" placeholder="github.com/owner/repository" data-i18n-label="repository" autocomplete="off" spellcheck="false" required>
       <button class="btn filled ripple" type="submit"><span class="msr" aria-hidden="true">add</span><span data-i18n="add"></span></button>
@@ -78,6 +83,14 @@
         <span><span data-i18n="background"></span><small data-i18n="backgroundNote"></small></span>
         <input class="switch" type="checkbox" role="switch" name="background">
       </label>
+    </section>
+
+    <section class="card">
+      <h2>Extension Manager</h2>
+      <div class="row">
+        <span><span id="version"></span><small id="appStatus"></small></span>
+        <button class="btn outlined small ripple" id="checkApp" type="button"></button>
+      </div>
     </section>
   </main>
 

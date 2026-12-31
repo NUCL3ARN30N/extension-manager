@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_update;
 mod background;
 mod commands;
 mod error;
@@ -31,6 +32,8 @@ fn main() {
             commands::reveal,
             commands::open_repo,
             commands::open_in_firefox,
+            commands::check_app,
+            commands::update_app,
         ])
         .setup(|app| {
             let config = app.path().app_config_dir()?.join("config.json");
@@ -50,6 +53,7 @@ fn main() {
             if !(in_background && std::env::args().any(|arg| arg == system::HIDDEN_FLAG)) {
                 background::show_window(app.handle());
             }
+            app_update::clean_up();
             background::start_checks(app.handle().clone());
             Ok(())
         })

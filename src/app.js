@@ -78,6 +78,14 @@ function render() {
     ? t("lastCheck", new Date(state.last_check * 1000).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }))
     : t("neverChecked");
 
+  const newVersion = state.app_update;
+  $("appUpdate").hidden = !newVersion;
+  $("version").textContent = t("version", state.version);
+  $("appStatus").textContent = newVersion ? t("install", newVersion) : t("appCurrent");
+  $("appStatus").className = newVersion ? "new" : "";
+  $("appUpdate").querySelector("small").textContent = newVersion ? t("install", newVersion) : "";
+  $("checkApp").textContent = t(newVersion ? "update" : "check");
+
   $("storage").textContent = settings.storage;
   for (const input of document.querySelectorAll("#settings input")) {
     if (input.type === "radio") input.checked = Number(input.value) === settings.interval;
@@ -215,6 +223,16 @@ $("settings").addEventListener("change", ({ target }) => {
   // One browser always stays on
   if (!settings.chromium && !settings.firefox) settings[target.name === "chromium" ? "firefox" : "chromium"] = true;
   run("change_settings", { settings });
+});
+
+async function updateApp() {
+  toast(t("updating"), 300000);
+  if (await run("update_app")) $("toast").classList.remove("show");
+}
+$("appUpdate").querySelector("button").addEventListener("click", updateApp);
+$("checkApp").addEventListener("click", async () => {
+  if (state.app_update) return updateApp();
+  if (await run("check_app") && !state.app_update) toast(t("upToDate"));
 });
 
 async function chooseStorage() {
