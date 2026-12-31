@@ -80,10 +80,12 @@ Chromium identifies an unpacked extension by its folder. After changing the stor
 
 The manager reads the latest release and looks at the file names:
 
-| Browser      | Picked in this order                                                                  |
-| ------------ | ------------------------------------------------------------------------------------- |
-| **Chromium** | `.zip` with `chrome`, `chromium`, `edge` or `brave` in its name → `.crx` → other `.zip` |
-| **Firefox**  | `.xpi` → `.zip` with `firefox` or `gecko` in its name → other `.zip`                    |
+| Browser      | Picked in this order                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| **Chromium** | `.zip` with `chrome` or `chromium` in its name → `.crx` → other `.zip` → builds for one browser such as `edge` |
+| **Firefox**  | `.xpi` → `.zip` with `firefox` or `gecko` in its name → other `.zip`                                            |
+
+For Chromium, `mv3` builds win over `mv2` ones. Files with `beta`, `nightly` or similar in their name are only used if there is no regular one.
 
 The `manifest.json` can be at the top of the archive or inside a folder. Files with `safari` in their name are skipped. Files with `source` or `src` are only used if they also name the browser and nothing better is there.
 

@@ -229,9 +229,9 @@ impl Manager {
         let name = repo.rsplit('/').next().unwrap_or(&repo).to_owned();
         let mut extension = Extension { repo: repo.clone(), name, ..Default::default() };
         let result = refresh(&mut extension, &settings, true);
-        if result.is_err() || extension.packages.is_empty() {
+        if result.is_err() {
             let _ = remove_files(&settings.storage, &repo);
-            return Err(result.err().unwrap_or_else(|| err("noPackage", "")));
+            return result;
         }
         self.change(|data| {
             data.extensions.push(extension);
@@ -389,10 +389,21 @@ fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Res
         );
         extension.updates.remove(&browser);
     }
-    match not_an_extension {
-        Some(e) if extension.packages.is_empty() => Err(e),
-        _ => Ok(()),
+    if !extension.packages.is_empty() || !extension.updates.is_empty() {
+        return Ok(());
     }
+    // Say why there is nothing to install
+    if let Some(e) = not_an_extension {
+        return Err(e);
+    }
+    let enabled = settings.browsers();
+    let off = [(Browser::Chromium, "Chromium"), (Browser::Firefox, "Firefox")]
+        .into_iter()
+        .find(|(browser, _)| !enabled.contains(browser) && release.asset_for(*browser).is_some());
+    Err(match off {
+        Some((_, name)) => err("turnedOff", name),
+        None => err("noPackage", ""),
+    })
 }
 
 #[cfg(test)]

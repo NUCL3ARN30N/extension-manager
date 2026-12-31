@@ -70,32 +70,63 @@ fn find_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// How well a file suits a browser. `None` means it does not.
-fn score(name: &str, browser: Browser) -> Option<u8> {
-    let name = name.to_lowercase();
+/// How well a file suits a browser, best last. `None` means it does not.
+fn score(name: &str, browser: Browser) -> Option<impl Ord + use<>> {
     let (stem, extension) = name.rsplit_once('.')?;
-    let word = |words: &[&str]| {
-        stem.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| words.contains(&token))
-    };
-    if word(&["safari", "thunderbird"]) {
+    let words = words(stem);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    let stem = stem.to_lowercase();
+
+    if has(&["safari", "thunderbird"]) {
         return None;
     }
-    let source = word(&["source", "sources", "src"]);
-    let chromium = stem.contains("chrom") || word(&["edge", "brave", "opera", "vivaldi"]);
-    let firefox = stem.contains("firefox") || stem.contains("mozilla") || word(&["gecko", "ff", "amo"]);
+    let chrome = stem.contains("chrom");
+    // Builds for one browser can lack features in the others
+    let relative = has(&["edge", "brave", "opera", "vivaldi"]);
+    let firefox = stem.contains("firefox") || stem.contains("mozilla") || has(&["gecko", "ff", "amo"]);
     let (this, other) = match browser {
-        Browser::Chromium => (chromium, firefox),
-        Browser::Firefox => (firefox, chromium),
+        Browser::Chromium => (chrome || relative, firefox),
+        Browser::Firefox => (firefox, chrome || relative),
     };
-    match (extension, browser) {
+    let elsewhere = has(&["windows", "win", "win32", "win64", "linux", "macos", "darwin", "android", "ios"]);
+    let only_relative = relative && !chrome;
+
+    let kind = match (extension.to_lowercase().as_str(), browser) {
         // Some projects call the finished extension "source", so it is the last resort
-        ("zip", _) if source => (this && !other).then_some(1),
-        ("xpi", Browser::Firefox) => Some(5),
-        ("zip", _) if this && !other => Some(4),
-        ("crx", Browser::Chromium) => Some(3),
-        ("zip", _) if this == other => Some(2),
-        _ => None,
+        ("zip", _) if has(&["source", "sources", "src"]) => (this && !other).then_some(1)?,
+        ("xpi", Browser::Firefox) => 6,
+        ("zip" | "crx", Browser::Chromium) if only_relative && !other => 2,
+        ("zip", _) if this && !other => 5,
+        ("crx", Browser::Chromium) => 4,
+        ("zip", _) if this == other && !elsewhere => 3,
+        _ => return None,
+    };
+    let (mv2, mv3) = (has(&["mv2"]), has(&["mv3"]));
+    let (current, preferred) = match browser {
+        // Chrome no longer runs Manifest V2
+        Browser::Chromium => (!mv2, mv3),
+        Browser::Firefox => (true, !mv3),
+    };
+    let stable = !has(&["alpha", "beta", "nightly", "canary", "dev", "debug", "automation"]);
+    Some((current, stable, kind, preferred))
+}
+
+/// "ChromeExtension-mv3_v1" → chrome, extension, mv3, v1
+fn words(text: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut previous = ' ';
+    for c in text.chars() {
+        if !c.is_ascii_alphanumeric() || (previous.is_ascii_lowercase() && c.is_ascii_uppercase()) {
+            words.push(String::new());
+        }
+        if c.is_ascii_alphanumeric()
+            && let Some(word) = words.last_mut()
+        {
+            word.push(c.to_ascii_lowercase());
+        }
+        previous = c;
     }
+    words
 }
 
 /// Accepts "owner/name" and any GitHub link into the repository.
@@ -210,6 +241,35 @@ mod tests {
         assert_eq!(picks(&["a-chrome-source.zip", "a.zip"]), (some("a.zip"), some("a.zip")));
         assert_eq!(picks(&["a-source.zip"]), (None, None));
         assert_eq!(picks(&["readme.txt", "checksums"]), (None, None));
+    }
+
+    /// File lists of real releases
+    #[test]
+    fn picks_from_real_releases() {
+        for (files, chromium, firefox) in [
+            ("singlefile-extension-chromium.zip singlefile-extension-edge.zip", "singlefile-extension-chromium.zip", ""),
+            ("singlefile-extension-firefox.zip singlefile-extension-source.zip", "", "singlefile-extension-firefox.zip"),
+            ("uBOLite_1.chromium.zip uBOLite_1.edge.zip uBOLite_1.firefox.signed.xpi uBOLite_1.safari.zip", "uBOLite_1.chromium.zip", "uBOLite_1.firefox.signed.xpi"),
+            ("ChromeExtension.zip ChromeExtensionBeta.zip EdgeExtension.zip FirefoxExtension.zip FirefoxSignedInstaller.xpi SafariExtension.zip SourceCodeUseThisOne.zip", "ChromeExtension.zip", "FirefoxSignedInstaller.xpi"),
+            ("EdgeExtension.zip SafariExtension.zip SourceCodeUseThisOne.zip", "EdgeExtension.zip", ""),
+            ("darkreader-chrome-mv3.zip darkreader-chrome.zip darkreader-firefox.xpi darkreader-thunderbird.xpi", "darkreader-chrome-mv3.zip", "darkreader-firefox.xpi"),
+            ("Violentmonkey-mv2-v2.50.0.crx Violentmonkey-mv3-v2.50.0.zip Violentmonkey-webext-v2.50.0.zip", "Violentmonkey-mv3-v2.50.0.zip", "Violentmonkey-webext-v2.50.0.zip"),
+            ("stylus-chrome-mv3-v2.4.21-id.zip stylus-firefox-v2.4.21.zip stylus-mv2-v2.4.21-id.zip", "stylus-chrome-mv3-v2.4.21-id.zip", "stylus-firefox-v2.4.21.zip"),
+            ("chrome-mv2.zip chrome-mv3.zip edge-mv2.zip edge-mv3.zip firefox.zip opera-mv2.zip opera-mv3.zip", "chrome-mv3.zip", "firefox.zip"),
+            ("cat-catch-2.7.4-edge.crx cat-catch-2.7.4.crx cat-catch-2.7.4.firefox.xpi", "cat-catch-2.7.4.crx", "cat-catch-2.7.4.firefox.xpi"),
+            ("chromium-without-katex-and-tiktoken.zip chromium.crx chromium.zip firefox-without-katex-and-tiktoken.zip firefox.zip safari.dmg", "chromium.zip", "firefox.zip"),
+            ("ghostery-automation-chromium-1.zip ghostery-automation-firefox-1.zip ghostery-chromium-1.zip ghostery-firefox-1.zip ghostery-1.zip.asc", "ghostery-chromium-1.zip", "ghostery-firefox-1.zip"),
+            ("read-frogextension-1-chrome.zip read-frogextension-1-edge.zip read-frogextension-1-firefox.zip read-frogextension-1-sources.zip", "read-frogextension-1-chrome.zip", "read-frogextension-1-firefox.zip"),
+            ("chrome-mv3-prod.zip firefox-mv3-prod.zip safari-mv3-prod.zip", "chrome-mv3-prod.zip", "firefox-mv3-prod.zip"),
+            ("TwitchNoSub-0.9.3.zip TwitchNoSub-firefox-0.9.3.xpi", "TwitchNoSub-0.9.3.zip", "TwitchNoSub-firefox-0.9.3.xpi"),
+            ("SwitchyOmega_Chromium.crx proxy_switchyomega-2.5.20-an+fx.xpi", "SwitchyOmega_Chromium.crx", "proxy_switchyomega-2.5.20-an+fx.xpi"),
+            ("chromium-release.zip chromium-release.zip.sha256 firefox-release.zip zeroomega-3.6.0.crx zeroomega-3.6.0.xpi", "chromium-release.zip", "zeroomega-3.6.0.xpi"),
+            ("app-linux-x64.zip app-windows.zip app.crx", "app.crx", ""),
+        ] {
+            let files: Vec<&str> = files.split(' ').collect();
+            let some = |name: &str| (!name.is_empty()).then(|| name.to_string());
+            assert_eq!(picks(&files), (some(chromium), some(firefox)));
+        }
     }
 
     #[test]

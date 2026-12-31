@@ -1,6 +1,6 @@
 [package]
 name = "extension-manager"
-version = "1.0.3"
+version = "1.0.4"
 description = "Installs and updates browser extensions from GitHub releases"
 authors = ["NUCL3ARN30N"]
 repository = "https://github.com/NUCL3ARN30N/extension-manager"
