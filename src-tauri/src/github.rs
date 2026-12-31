@@ -77,9 +77,10 @@ fn score(name: &str, browser: Browser) -> Option<u8> {
     let word = |words: &[&str]| {
         stem.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| words.contains(&token))
     };
-    if word(&["source", "sources", "src", "safari", "thunderbird"]) {
+    if word(&["safari", "thunderbird"]) {
         return None;
     }
+    let source = word(&["source", "sources", "src"]);
     let chromium = stem.contains("chrom") || word(&["edge", "brave", "opera", "vivaldi"]);
     let firefox = stem.contains("firefox") || stem.contains("mozilla") || word(&["gecko", "ff", "amo"]);
     let (this, other) = match browser {
@@ -87,10 +88,12 @@ fn score(name: &str, browser: Browser) -> Option<u8> {
         Browser::Firefox => (firefox, chromium),
     };
     match (extension, browser) {
-        ("xpi", Browser::Firefox) => Some(4),
-        ("zip", _) if this && !other => Some(3),
-        ("crx", Browser::Chromium) => Some(2),
-        ("zip", _) if this == other => Some(1),
+        // Some projects call the finished extension "source", so it is the last resort
+        ("zip", _) if source => (this && !other).then_some(1),
+        ("xpi", Browser::Firefox) => Some(5),
+        ("zip", _) if this && !other => Some(4),
+        ("crx", Browser::Chromium) => Some(3),
+        ("zip", _) if this == other => Some(2),
         _ => None,
     }
 }
@@ -203,6 +206,9 @@ mod tests {
         assert_eq!(picks(&["a.zip", "a-src.zip"]), (some("a.zip"), some("a.zip")));
         assert_eq!(picks(&["knowledge.crx", "a.xpi"]), (some("knowledge.crx"), some("a.xpi")));
         assert_eq!(picks(&["a-chrome.zip"]), (some("a-chrome.zip"), None));
+        assert_eq!(picks(&["A-chrome-source.zip"]), (some("A-chrome-source.zip"), None));
+        assert_eq!(picks(&["a-chrome-source.zip", "a.zip"]), (some("a.zip"), some("a.zip")));
+        assert_eq!(picks(&["a-source.zip"]), (None, None));
         assert_eq!(picks(&["readme.txt", "checksums"]), (None, None));
     }
 

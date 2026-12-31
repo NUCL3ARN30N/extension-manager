@@ -84,7 +84,7 @@ The manager reads the latest release and looks at the file names:
 | **Chromium** | `.zip` with `chrome`, `chromium`, `edge` or `brave` in its name → `.crx` → other `.zip` |
 | **Firefox**  | `.xpi` → `.zip` with `firefox` or `gecko` in its name → other `.zip`                    |
 
-The `manifest.json` can be at the top of the archive or inside a folder. Files with `source`, `src` or `safari` in their name are skipped.
+The `manifest.json` can be at the top of the archive or inside a folder. Files with `safari` in their name are skipped. Files with `source` or `src` are only used if they also name the browser and nothing better is there.
 
 ## Requirements
 

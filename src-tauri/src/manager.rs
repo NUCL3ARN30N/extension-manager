@@ -320,6 +320,7 @@ fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Res
     let release = github::latest_release(&extension.repo)?;
     extension.updates.clear();
     let mut downloaded: Option<(u64, Vec<u8>)> = None;
+    let mut not_an_extension = None;
 
     for browser in settings.browsers() {
         // Can be missing for a moment while a release is being replaced
@@ -341,7 +342,16 @@ fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Res
             downloaded = Some((asset.id, github::download(asset)?));
         }
         let Some((_, bytes)) = &downloaded else { continue };
-        let mut package = Package::open(bytes)?;
+        let mut package = match Package::open(bytes) {
+            // Such as real source code. The other browser may still have a proper download.
+            Err(e) if e.code == "noManifest" => {
+                extension.unsupported.insert(browser, fingerprint);
+                extension.updates.remove(&browser);
+                not_an_extension = Some(e);
+                continue;
+            }
+            package => package?,
+        };
         if browser == Browser::Firefox && !package.runs_in_firefox() {
             extension.unsupported.insert(browser, fingerprint);
             extension.updates.remove(&browser);
@@ -372,7 +382,10 @@ fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Res
         );
         extension.updates.remove(&browser);
     }
-    Ok(())
+    match not_an_extension {
+        Some(e) if extension.packages.is_empty() => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -436,6 +449,23 @@ mod tests {
         assert!(dir.join("a/o/other.txt").exists());
         assert!(manager.data().extensions.is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Its only download is called "ISDCAC-chrome-source.zip".
+    /// Needs the network: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn installs_a_finished_extension_called_source() {
+        let dir = temp("source");
+        let manager = Manager::load(dir.join("config.json"), dir.join("store"));
+        manager.add("https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies").unwrap();
+        let extension = manager.data().extensions.remove(0);
+        assert_eq!(extension.packages.keys().collect::<Vec<_>>(), [&Browser::Chromium]);
+        assert!(extension.packages[&Browser::Chromium].path.join("manifest.json").exists());
+        println!("{} {}", extension.name, extension.packages[&Browser::Chromium].version);
+        if std::env::var_os("KEEP").is_none() {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Needs the network: cargo test -- --ignored
