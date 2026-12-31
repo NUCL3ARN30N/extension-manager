@@ -1,0 +1,137 @@
+//! Finds installed Firefox browsers and starts the app with the system.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+pub const HIDDEN_FLAG: &str = "--hidden";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FirefoxBrowser {
+    pub name: String,
+    #[serde(skip)]
+    pub exe: PathBuf,
+}
+
+/// Firefox and browsers based on it, as registered with Windows.
+#[cfg(windows)]
+pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
+    use winreg::{RegKey, enums::*};
+
+    let mut found: Vec<FirefoxBrowser> = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Ok(clients) = RegKey::predef(root).open_subkey(r"Software\Clients\StartMenuInternet") else {
+            continue;
+        };
+        for key in clients.enum_keys().flatten() {
+            let Ok(client) = clients.open_subkey(&key) else { continue };
+            let Ok(command) = client
+                .open_subkey(r"shell\open\command")
+                .and_then(|c| c.get_value::<String, _>(""))
+            else {
+                continue;
+            };
+            let exe = match command.strip_prefix('"') {
+                Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+                None => command.as_str(),
+            };
+            let exe = PathBuf::from(exe);
+            // Only browsers built on Gecko ship this library
+            if exe.with_file_name("xul.dll").exists() && !found.iter().any(|b| b.exe == exe) {
+                let name = client.get_value("").unwrap_or(key);
+                found.push(FirefoxBrowser { name, exe });
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
+    const KNOWN: [(&str, &str); 9] = [
+        ("firefox", "Firefox"),
+        ("firefox-esr", "Firefox ESR"),
+        ("firefox-developer-edition", "Firefox Developer Edition"),
+        ("firefox-devedition", "Firefox Developer Edition"),
+        ("firefox-nightly", "Firefox Nightly"),
+        ("librewolf", "LibreWolf"),
+        ("waterfox", "Waterfox"),
+        ("zen-browser", "Zen"),
+        ("floorp", "Floorp"),
+    ];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    KNOWN
+        .iter()
+        .filter_map(|(command, name)| {
+            let exe = dirs.iter().map(|dir| dir.join(command)).find(|exe| exe.is_file())?;
+            Some(FirefoxBrowser { name: name.to_string(), exe })
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// The product name, whose entry the uninstaller also removes.
+#[cfg(windows)]
+const NAME: &str = "Extension Manager";
+
+#[cfg(windows)]
+pub fn autostart() -> bool {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|run| run.get_value::<String, _>(NAME))
+        .is_ok()
+}
+
+#[cfg(windows)]
+pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
+    if enabled {
+        let exe = std::env::current_exe()?;
+        run.set_value(NAME, &format!("\"{}\" {HIDDEN_FLAG}", exe.display()))
+    } else {
+        match run.delete_value(NAME) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn autostart_file() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))?;
+    Some(config.join("autostart").join("extension-manager.desktop"))
+}
+
+#[cfg(not(windows))]
+pub fn autostart() -> bool {
+    autostart_file().is_some_and(|file| file.exists())
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
+    let file = autostart_file().ok_or(std::io::ErrorKind::NotFound)?;
+    if enabled {
+        let exe = std::env::current_exe()?;
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(
+            file,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Extension Manager\nIcon=extension-manager\nExec=\"{}\" {HIDDEN_FLAG}\n",
+                exe.display()
+            ),
+        )
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Extension Manager</title>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="genius.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="logo">
+    <span class="logo-icon"><span class="msr" aria-hidden="true">extension</span></span>
+    <h1>Extension <span class="accent">Manager</span></h1>
+    <button class="icon-btn" id="toggle" type="button"><span class="msr" aria-hidden="true">settings</span></button>
+  </header>
+
+  <main id="main">
+    <form id="add">
+      <input class="field" id="repo" type="text" placeholder="github.com/owner/repository" data-i18n-label="repository" autocomplete="off" spellcheck="false" required>
+      <button class="btn filled ripple" type="submit"><span class="msr" aria-hidden="true">add</span><span data-i18n="add"></span></button>
+    </form>
+
+    <div class="bar" id="bar" hidden>
+      <span id="lastCheck"></span>
+      <button class="btn outlined ripple" id="check" type="button"><span class="msr" aria-hidden="true">refresh</span><span data-i18n="check"></span></button>
+    </div>
+
+    <div id="list"></div>
+    <p id="empty" data-i18n="empty" hidden></p>
+  </main>
+
+  <main id="settings" hidden>
+    <section class="card">
+      <h2 data-i18n="storageTitle"></h2>
+      <div class="row">
+        <span><span class="path" id="storage"></span><small data-i18n="storageNote"></small></span>
+        <button class="icon-btn" id="openStorage" type="button" data-i18n-label="openFolder"><span class="msr" aria-hidden="true">folder_open</span></button>
+      </div>
+      <div class="row"><button class="btn outlined ripple" id="chooseStorage" type="button" data-i18n="changeFolder"></button></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="browsersTitle"></h2>
+      <label class="row">
+        <span>Chromium<small>Chrome, Edge, Brave, Vivaldi, Opera</small></span>
+        <input class="switch" type="checkbox" role="switch" name="chromium">
+      </label>
+      <label class="row">
+        <span>Firefox<small>Firefox, LibreWolf, Waterfox, Zen, Floorp</small></span>
+        <input class="switch" type="checkbox" role="switch" name="firefox">
+      </label>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="updatesTitle"></h2>
+      <fieldset class="row">
+        <legend data-i18n="interval"></legend>
+        <div class="segmented">
+          <label><input type="radio" name="interval" value="1"><span data-i18n="hourly"></span></label>
+          <label><input type="radio" name="interval" value="24"><span data-i18n="daily"></span></label>
+          <label><input type="radio" name="interval" value="168"><span data-i18n="weekly"></span></label>
+          <label><input type="radio" name="interval" value="0"><span data-i18n="never"></span></label>
+        </div>
+      </fieldset>
+      <label class="row">
+        <span><span data-i18n="autoInstall"></span><small data-i18n="autoInstallNote"></small></span>
+        <input class="switch" type="checkbox" role="switch" name="auto_install">
+      </label>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="startTitle"></h2>
+      <label class="row">
+        <span><span id="autostart"></span><small data-i18n="autostartNote"></small></span>
+        <input class="switch" type="checkbox" role="switch" name="autostart">
+      </label>
+      <label class="row">
+        <span><span data-i18n="background"></span><small data-i18n="backgroundNote"></small></span>
+        <input class="switch" type="checkbox" role="switch" name="background">
+      </label>
+    </section>
+  </main>
+
+  <dialog id="dialog"></dialog>
+  <div id="toast" role="status"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

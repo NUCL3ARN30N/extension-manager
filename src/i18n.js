@@ -1,0 +1,106 @@
+const MESSAGES = {
+  en: {
+    settings: "Settings", back: "Back", repository: "GitHub repository", add: "Add", check: "Check for updates",
+    empty: "No extensions yet. Paste the link to a GitHub repository to add one.",
+    lastCheck: "Last checked $1", neverChecked: "Not checked yet",
+    releases: "Open releases on GitHub", remove: "Remove", cancel: "Cancel", done: "Done", close: "Close",
+    update: "Update", updateTo: "Update to $1", newBuild: "New build of $1", install: "Version $1 available",
+    setUp: "Set up", reload: "Reload", help: "Show the steps", notSetUp: "Not in the browser yet",
+    pending: "Updated, reload it in the browser", ready: "In the browser", unsigned: "Unsigned, removed when Firefox closes",
+    added: "$1 added", updated: "$1 updated", removed: "$1 removed", copied: "Copied", moved: "Folder changed",
+    copy: "Copy", openFolder: "Open folder",
+    removeTitle: "Remove $1?",
+    removeNote: "This deletes its files. Remove it from your browser as well, where it stops working without them.",
+    setUpTitle: "Add $1 to your browser", reloadTitle: "Reload $1", firefoxTitle: "Add $1 to Firefox",
+    openPage: "Open this page in the browser:", developerMode: "Turn on Developer mode",
+    loadUnpacked: "Click Load unpacked and pick this folder:",
+    folderNote: "You only do this once. Updates replace the files in this folder.",
+    clickReload: "Click the reload button on the extension. Restarting the browser works as well.",
+    openFile: "Open this file in Firefox and confirm the installation:", openIn: "Open in $1",
+    loadTemporary: "Click Load Temporary Add-on and pick this file:",
+    temporaryNote: "Mozilla has not signed this add-on, so Firefox removes it when it closes. Firefox ESR, Developer Edition and Nightly can keep it: set xpinstall.signatures.required to false in about:config, then open the file there.",
+    storageTitle: "Storage", storageNote: "Extensions are stored here",
+    changeFolder: "Change folder",
+    storageWarning: "Your extensions move to the folder you pick next. Chromium browsers treat them as new extensions there, so you have to add them again and their settings start over.",
+    storageQuestion: "Move the storage folder?", choose: "Choose folder",
+    browsersTitle: "Browsers", updatesTitle: "Updates", interval: "Check for updates",
+    hourly: "Hourly", daily: "Daily", weekly: "Weekly", never: "Never",
+    autoInstall: "Install automatically", autoInstallNote: "Applies to automatic checks. The browser loads the new version after a reload.",
+    background: "Run in the background", backgroundNote: "Stays in the tray and keeps checking for updates when you close the window.",
+    startTitle: "Startup and tray", autostart: "Start with $1", autostartSystem: "the system",
+    autostartNote: "Starts hidden in the tray if it runs in the background, otherwise with its window.",
+    error_invalidRepo: "That is not a GitHub repository. Use a link such as github.com/owner/repository.",
+    error_duplicate: "$1 is already in the list.",
+    error_notFound: "Repository not found. Private repositories are not supported.",
+    error_noRelease: "This repository has no releases.",
+    error_noPackage: "The latest release has no extension for the browsers turned on in the settings.",
+    error_noManifest: "The download is not a browser extension (no valid manifest.json).",
+    error_badPackage: "The download is damaged ($1).",
+    error_checksum: "The checksum of $1 does not match. Nothing was installed.",
+    error_rateLimit: "GitHub's limit for requests is reached. Try again in an hour.",
+    error_network: "Could not reach GitHub ($1).",
+    error_inUse: "The files are in use. Close programs that have the folder open and try again ($1).",
+    error_conflict: "Cannot move there: $1 is in the way.",
+    error_io: "That did not work: $1",
+  },
+  de: {
+    settings: "Einstellungen", back: "Zurück", repository: "GitHub-Repository", add: "Hinzufügen", check: "Nach Updates suchen",
+    empty: "Noch keine Erweiterungen. Füge den Link zu einem GitHub-Repository ein, um eine hinzuzufügen.",
+    lastCheck: "Zuletzt geprüft: $1", neverChecked: "Noch nicht geprüft",
+    releases: "Releases auf GitHub öffnen", remove: "Entfernen", cancel: "Abbrechen", done: "Fertig", close: "Schließen",
+    update: "Aktualisieren", updateTo: "Update auf $1", newBuild: "Neuer Build von $1", install: "Version $1 verfügbar",
+    setUp: "Einrichten", reload: "Neu laden", help: "Schritte anzeigen", notSetUp: "Noch nicht im Browser",
+    pending: "Aktualisiert, im Browser neu laden", ready: "Im Browser", unsigned: "Nicht signiert, wird beim Schließen von Firefox entfernt",
+    added: "$1 hinzugefügt", updated: "$1 aktualisiert", removed: "$1 entfernt", copied: "Kopiert", moved: "Ordner geändert",
+    copy: "Kopieren", openFolder: "Ordner öffnen",
+    removeTitle: "$1 entfernen?",
+    removeNote: "Die Dateien werden gelöscht. Entferne die Erweiterung auch im Browser, denn ohne die Dateien funktioniert sie dort nicht mehr.",
+    setUpTitle: "$1 zum Browser hinzufügen", reloadTitle: "$1 neu laden", firefoxTitle: "$1 zu Firefox hinzufügen",
+    openPage: "Öffne diese Seite im Browser:", developerMode: "Schalte den Entwicklermodus ein",
+    loadUnpacked: "Klicke auf „Entpackte Erweiterung laden“ und wähle diesen Ordner:",
+    folderNote: "Das ist nur einmal nötig. Updates ersetzen die Dateien in diesem Ordner.",
+    clickReload: "Klicke bei der Erweiterung auf „Neu laden“. Ein Neustart des Browsers geht auch.",
+    openFile: "Öffne diese Datei in Firefox und bestätige die Installation:", openIn: "In $1 öffnen",
+    loadTemporary: "Klicke auf „Temporäres Add-on laden“ und wähle diese Datei:",
+    temporaryNote: "Mozilla hat dieses Add-on nicht signiert, daher entfernt Firefox es beim Schließen. Firefox ESR, Developer Edition und Nightly können es behalten: Setze in about:config xpinstall.signatures.required auf false und öffne die Datei dort.",
+    storageTitle: "Speicherort", storageNote: "Hier werden die Erweiterungen gespeichert",
+    changeFolder: "Ordner ändern",
+    storageWarning: "Deine Erweiterungen ziehen in den Ordner um, den du als Nächstes wählst. Chromium-Browser behandeln sie dort als neue Erweiterungen: Du musst sie erneut hinzufügen und ihre Einstellungen beginnen von vorn.",
+    storageQuestion: "Speicherort verschieben?", choose: "Ordner wählen",
+    browsersTitle: "Browser", updatesTitle: "Updates", interval: "Nach Updates suchen",
+    hourly: "Stündlich", daily: "Täglich", weekly: "Wöchentlich", never: "Nie",
+    autoInstall: "Automatisch installieren", autoInstallNote: "Gilt für automatische Prüfungen. Der Browser lädt die neue Version nach dem Neuladen.",
+    background: "Im Hintergrund ausführen", backgroundNote: "Bleibt beim Schließen des Fensters im Infobereich und sucht weiter nach Updates.",
+    startTitle: "Start und Infobereich", autostart: "Mit $1 starten", autostartSystem: "dem System",
+    autostartNote: "Startet versteckt im Infobereich, wenn die App im Hintergrund läuft, sonst mit Fenster.",
+    error_invalidRepo: "Das ist kein GitHub-Repository. Verwende einen Link wie github.com/owner/repository.",
+    error_duplicate: "$1 ist bereits in der Liste.",
+    error_notFound: "Repository nicht gefunden. Private Repositories werden nicht unterstützt.",
+    error_noRelease: "Dieses Repository hat keine Releases.",
+    error_noPackage: "Das neueste Release enthält keine Erweiterung für die eingeschalteten Browser.",
+    error_noManifest: "Der Download ist keine Browser-Erweiterung (keine gültige manifest.json).",
+    error_badPackage: "Der Download ist beschädigt ($1).",
+    error_checksum: "Die Prüfsumme von $1 stimmt nicht. Es wurde nichts installiert.",
+    error_rateLimit: "Das Anfragelimit von GitHub ist erreicht. Versuche es in einer Stunde erneut.",
+    error_network: "GitHub ist nicht erreichbar ($1).",
+    error_inUse: "Die Dateien werden verwendet. Schließe Programme, die den Ordner geöffnet haben, und versuche es erneut ($1).",
+    error_conflict: "Verschieben nicht möglich: $1 ist im Weg.",
+    error_io: "Das hat nicht geklappt: $1",
+  },
+};
+
+let language = "en";
+
+function t(key, value = "") {
+  return (MESSAGES[language][key] ?? key).replace("$1", () => value);
+}
+
+function translatePage() {
+  document.documentElement.lang = language;
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+  for (const node of document.querySelectorAll("[data-i18n-label]")) {
+    node.ariaLabel = node.title = t(node.dataset.i18nLabel);
+  }
+  const system = navigator.userAgent.includes("Windows") ? "Windows" : t("autostartSystem");
+  document.getElementById("autostart").textContent = t("autostart", system);
+}

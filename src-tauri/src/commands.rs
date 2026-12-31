@@ -1,0 +1,120 @@
+//! What the window can ask for. Commands that change something return the new state.
+
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::background;
+use crate::error::{Result, err};
+use crate::github::Browser;
+use crate::manager::{Data, Manager, Settings};
+use crate::system::{self, FirefoxBrowser};
+
+#[derive(Serialize)]
+pub struct View {
+    #[serde(flatten)]
+    data: Data,
+    language: &'static str,
+    firefox_browsers: Vec<FirefoxBrowser>,
+}
+
+fn view(manager: &Manager) -> Result<View> {
+    Ok(View {
+        data: manager.data(),
+        language: if background::is_german() { "de" } else { "en" },
+        firefox_browsers: system::firefox_browsers(),
+    })
+}
+
+#[tauri::command(async)]
+pub fn state(manager: State<Manager>) -> Result<View> {
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn add(manager: State<Manager>, input: String) -> Result<View> {
+    manager.add(&input)?;
+    view(&manager)
+}
+
+/// Failures show up on the extension they belong to.
+#[tauri::command(async)]
+pub fn check(manager: State<Manager>) -> Result<View> {
+    manager.check_all(false)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn update(manager: State<Manager>, repo: String) -> Result<View> {
+    manager.refresh(&repo, true)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn remove(manager: State<Manager>, repo: String) -> Result<View> {
+    manager.remove(&repo)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn mark_set_up(manager: State<Manager>, repo: String, browser: Browser) -> Result<View> {
+    manager.mark_set_up(&repo, browser)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn change_settings(app: AppHandle, manager: State<Manager>, settings: Settings) -> Result<View> {
+    let current = manager.data().settings;
+    if settings.autostart != current.autostart {
+        system::set_autostart(settings.autostart)?;
+    }
+    if settings.background != current.background && let Some(tray) = app.tray_by_id("main") {
+        tray.set_visible(settings.background).map_err(|e| err("io", e))?;
+    }
+    manager.change_settings(settings)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn choose_storage(app: AppHandle, manager: State<Manager>) -> Result<View> {
+    let current = manager.data().settings.storage;
+    if let Some(folder) = app.dialog().file().set_directory(current).blocking_pick_folder() {
+        manager.move_storage(&folder.into_path().map_err(|e| err("io", e))?)?;
+    }
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn open_storage(app: AppHandle, manager: State<Manager>) -> Result<()> {
+    let storage = manager.data().settings.storage;
+    std::fs::create_dir_all(&storage)?;
+    app.opener().open_path(storage.to_string_lossy(), None::<&str>).map_err(|e| err("io", e))
+}
+
+/// Shows the folder or file in the file manager.
+#[tauri::command(async)]
+pub fn reveal(app: AppHandle, manager: State<Manager>, repo: String, browser: Browser) -> Result<()> {
+    let path = manager.package_path(&repo, browser)?;
+    app.opener().reveal_item_in_dir(path).map_err(|e| err("io", e))
+}
+
+#[tauri::command(async)]
+pub fn open_repo(app: AppHandle, manager: State<Manager>, repo: String) -> Result<()> {
+    manager.package_path(&repo, Browser::Chromium)?; // only repositories in the list
+    app.opener()
+        .open_url(format!("https://github.com/{repo}/releases"), None::<&str>)
+        .map_err(|e| err("io", e))
+}
+
+/// Opens the add-on in Firefox, which then asks whether to install it.
+#[tauri::command(async)]
+pub fn open_in_firefox(manager: State<Manager>, repo: String, name: String) -> Result<()> {
+    let path = manager.package_path(&repo, Browser::Firefox)?;
+    let browser = system::firefox_browsers()
+        .into_iter()
+        .find(|b| b.name == name)
+        .ok_or_else(|| err("io", &name))?;
+    std::process::Command::new(browser.exe).arg(path).spawn()?;
+    Ok(())
+}

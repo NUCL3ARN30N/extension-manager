@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6c5ce7"/>
+      <stop offset="1" stop-color="#fd79a8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="256" fill="url(#g)"/>
+  <!-- "extension" from Material Symbols (Apache 2.0) -->
+  <path transform="translate(180 844) scale(.7)" fill="#fff" d="M191-120q-29 0-50-21t-21-51v-121q0-8 5-13t13-7q45-9 75.500-43t30.500-82q0-48-30-82.500T139-583q-8-2-13-7t-5-13v-126q0-30 20.500-50.500T192-800h136q7-49 44-82t87-33q49 0 86 33t45 82h139q30 0 50.500 20.500T800-729v147q38 18 60.500 49.500T883-458q0 43-22.500 75T800-334v142q0 30-20.500 51T729-120H191Z"/>
+</svg>
