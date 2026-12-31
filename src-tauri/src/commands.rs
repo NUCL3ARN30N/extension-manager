@@ -10,7 +10,7 @@ use crate::background;
 use crate::error::{Result, err};
 use crate::github::{self, Browser, Source};
 use crate::manager::{Data, Manager, Settings};
-use crate::system::{self, FirefoxBrowser};
+use crate::system::{self, InstalledBrowser};
 
 #[derive(Serialize)]
 pub struct View {
@@ -18,7 +18,9 @@ pub struct View {
     data: Data,
     version: &'static str,
     language: &'static str,
-    firefox_browsers: Vec<FirefoxBrowser>,
+    firefox_browsers: Vec<InstalledBrowser>,
+    /// Browsers that extensions can be installed into directly
+    direct_browsers: Vec<String>,
 }
 
 fn view(manager: &Manager) -> Result<View> {
@@ -27,6 +29,7 @@ fn view(manager: &Manager) -> Result<View> {
         version: app_update::VERSION,
         language: if background::is_german() { "de" } else { "en" },
         firefox_browsers: system::firefox_browsers(),
+        direct_browsers: system::direct_browsers(),
     })
 }
 
@@ -115,6 +118,12 @@ pub fn remove(manager: State<Manager>, repo: String) -> Result<View> {
 #[tauri::command(async)]
 pub fn mark_set_up(manager: State<Manager>, repo: String, browser: Browser) -> Result<View> {
     manager.mark_set_up(&repo, browser)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn set_direct(manager: State<Manager>, repo: String, on: bool) -> Result<View> {
+    manager.set_direct(&repo, on)?;
     view(&manager)
 }
 

@@ -13,6 +13,7 @@ use crate::app_update;
 use crate::builder;
 use crate::error::{Error, Result, err};
 use crate::github::{self, Browser, Release, Source};
+use crate::sideload::{Direct, Sideload};
 use crate::package::{Package, copy_dir, remove_dir};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +70,8 @@ pub struct Extension {
     pub description: String,
     pub icon: Option<String>,
     pub packages: BTreeMap<Browser, Installed>,
+    /// Set if the Chromium package is installed directly instead of being loaded by hand
+    pub direct: Option<Direct>,
     /// Newer versions found by the last check
     pub updates: BTreeMap<Browser, String>,
     /// Downloads that turned out not to work in a browser, by fingerprint
@@ -114,6 +117,8 @@ pub struct Data {
 
 pub struct Manager {
     file: PathBuf,
+    /// Only if a browser on this computer supports it
+    sideload: Option<Sideload>,
     data: Mutex<Data>,
     /// Held while downloading or touching the storage folder, so that these never overlap
     work: Mutex<()>,
@@ -167,7 +172,57 @@ impl Manager {
         if data.settings.storage.as_os_str().is_empty() {
             data.settings.storage = default_storage;
         }
-        Self { file, data: Mutex::new(data), work: Mutex::new(()) }
+        Self { file, sideload: None, data: Mutex::new(data), work: Mutex::new(()) }
+    }
+
+    /// Installs new extensions directly from now on.
+    pub fn with_sideload(mut self, sideload: Sideload) -> Self {
+        self.sideload = Some(sideload);
+        self
+    }
+
+    /// Brings the version in the browsers up to date with the storage folder.
+    fn update_direct(&self, extension: &mut Extension) -> Result<()> {
+        let (Some(sideload), Some(direct)) = (&self.sideload, &extension.direct) else { return Ok(()) };
+        let Some(package) = extension.packages.get_mut(&Browser::Chromium) else { return Ok(()) };
+        if !sideload.is_current(direct, &package.asset) {
+            let unpacked =
+                package_path(&lock(&self.data).settings.storage, &extension.repo, Browser::Chromium);
+            let previous = Some(direct).filter(|direct| !direct.id.is_empty());
+            let updated = sideload.install(&unpacked, previous, &package.asset)?;
+            if updated.id != direct.id {
+                // The browser asks about a new extension
+                package.set_up = false;
+            }
+            extension.direct = Some(updated);
+        }
+        package.pending = false;
+        Ok(())
+    }
+
+    /// Switches between direct installation and loading by hand. Installs it as a new extension
+    /// if it already was direct, because browsers do not bring back what the user removed there.
+    pub fn set_direct(&self, repo: &str, on: bool) -> Result<()> {
+        let _work = lock(&self.work);
+        let Some(sideload) = &self.sideload else { return Err(err("direct", "")) };
+        let mut extension = self.extension(repo)?;
+        if let Some(direct) = extension.direct.take().filter(|direct| !direct.id.is_empty()) {
+            sideload.remove(&direct)?;
+        }
+        if let Some(package) = extension.packages.get_mut(&Browser::Chromium) {
+            package.set_up = false;
+            package.pending = false;
+        }
+        let mut result = Ok(());
+        if on {
+            extension.direct = Some(Direct::default());
+            result = self.update_direct(&mut extension);
+            if result.is_err() {
+                extension.direct = None;
+            }
+        }
+        self.store(extension)?;
+        result
     }
 
     /// A copy of the current state with the package paths filled in.
@@ -258,6 +313,13 @@ impl Manager {
             let _ = remove_files(&settings.storage, &repo);
             return result;
         }
+        if self.sideload.is_some() && extension.packages.contains_key(&Browser::Chromium) {
+            extension.direct = Some(Direct::default());
+            if let Err(e) = self.update_direct(&mut extension) {
+                eprintln!("direct: {e:?}");
+                extension.direct = None; // loading by hand still works
+            }
+        }
         self.change(|data| {
             data.extensions.push(extension);
             data.extensions.sort_by_key(|e| e.name.to_lowercase());
@@ -271,6 +333,7 @@ impl Manager {
         let mut extension = self.extension(repo)?;
         let settings = self.data().settings;
         let result = refresh(&mut extension, &settings, install);
+        let result = result.and(self.update_direct(&mut extension));
         extension.error = result.as_ref().err().cloned();
         self.store(extension)?;
         result
@@ -289,9 +352,10 @@ impl Manager {
             // Allow older versions
             package.released.clear();
         }
-        let result = refresh(&mut extension, &settings, true);
+        let mut result = refresh(&mut extension, &settings, true);
         let assets = |e: &Extension| e.packages.values().map(|p| p.asset.clone()).collect::<Vec<_>>();
         if result.is_ok() || assets(&extension) != assets(&before) {
+            result = result.and(self.update_direct(&mut extension));
             extension.error = result.as_ref().err().cloned();
             self.store(extension)?;
         }
@@ -309,7 +373,10 @@ impl Manager {
 
     pub fn remove(&self, repo: &str) -> Result<()> {
         let _work = lock(&self.work);
-        self.extension(repo)?;
+        let extension = self.extension(repo)?;
+        if let (Some(sideload), Some(direct)) = (&self.sideload, &extension.direct) {
+            sideload.remove(direct)?;
+        }
         remove_files(&self.data().settings.storage, repo)?;
         self.change(|data| data.extensions.retain(|e| e.repo != repo))
     }
@@ -355,10 +422,14 @@ impl Manager {
         let saved = copied.and_then(|()| {
             self.change(|data| {
                 data.settings.storage = target.to_owned();
-                for package in data.extensions.iter_mut().flat_map(|e| e.packages.values_mut()) {
-                    // The browser still points at the old folder
-                    package.set_up = false;
-                    package.pending = false;
+                for extension in &mut data.extensions {
+                    for (browser, package) in &mut extension.packages {
+                        if extension.direct.is_none() || *browser != Browser::Chromium {
+                            // The browser still points at the old folder
+                            package.set_up = false;
+                            package.pending = false;
+                        }
+                    }
                 }
             })
         });
@@ -697,6 +768,42 @@ mod tests {
         if std::env::var_os("KEEP").is_none() {
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn switches_to_direct_and_back() {
+        let dir = temp("direct");
+        let registry = format!(r"Software\extension-manager-test-direct-{}", std::process::id());
+        let manager = manager(&dir).with_sideload(Sideload::new(dir.join("direct"), &registry));
+        let manifest = r#"{"manifest_version":3,"name":"A","version":"1.0"}"#;
+        fs::write(dir.join("a/o/ext/chromium/manifest.json"), manifest).unwrap();
+        let state = || {
+            let extension = manager.data().extensions.remove(0);
+            (extension.direct.clone(), extension.packages[&Browser::Chromium].set_up)
+        };
+        assert_eq!(state(), (None, true));
+
+        manager.set_direct("o/ext", true).unwrap();
+        let (first, set_up) = state();
+        assert!(!set_up);
+        manager.mark_set_up("o/ext", Browser::Chromium).unwrap();
+        manager.move_storage(&dir.join("b")).unwrap();
+        assert_eq!(state(), (first.clone(), true));
+
+        // Installing again gives it a new ID
+        manager.set_direct("o/ext", true).unwrap();
+        assert_ne!(state().0.unwrap().id, first.unwrap().id);
+        manager.set_direct("o/ext", false).unwrap();
+        assert_eq!(state(), (None, false));
+        assert!(dir.join("b/o/ext/chromium/manifest.json").exists());
+
+        manager.set_direct("o/ext", true).unwrap();
+        manager.remove("o/ext").unwrap();
+        let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        assert_eq!(user.open_subkey(&registry).unwrap().enum_keys().count(), 0);
+        user.delete_subkey_all(&registry).unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Needs the network: cargo test -- --ignored

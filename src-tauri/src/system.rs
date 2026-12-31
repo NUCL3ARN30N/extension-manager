@@ -1,4 +1,4 @@
-//! Finds installed Firefox browsers and starts the app with the system.
+//! Finds installed browsers and starts the app with the system.
 
 use std::path::PathBuf;
 
@@ -7,18 +7,18 @@ use serde::Serialize;
 pub const HIDDEN_FLAG: &str = "--hidden";
 
 #[derive(Debug, Clone, Serialize)]
-pub struct FirefoxBrowser {
+pub struct InstalledBrowser {
     pub name: String,
     #[serde(skip)]
     pub exe: PathBuf,
 }
 
-/// Firefox and browsers based on it, as registered with Windows.
+/// The browsers registered with Windows.
 #[cfg(windows)]
-pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
+fn browsers() -> Vec<InstalledBrowser> {
     use winreg::{RegKey, enums::*};
 
-    let mut found: Vec<FirefoxBrowser> = Vec::new();
+    let mut found: Vec<InstalledBrowser> = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let Ok(clients) = RegKey::predef(root).open_subkey(r"Software\Clients\StartMenuInternet") else {
             continue;
@@ -36,18 +36,47 @@ pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
                 None => command.as_str(),
             };
             let exe = PathBuf::from(exe);
-            // Only browsers built on Gecko ship this library
-            if exe.with_file_name("xul.dll").exists() && !found.iter().any(|b| b.exe == exe) {
+            if exe.exists() && !found.iter().any(|b| b.exe == exe) {
                 let name = client.get_value("").unwrap_or(key);
-                found.push(FirefoxBrowser { name, exe });
+                found.push(InstalledBrowser { name, exe });
             }
         }
     }
     found
 }
 
+/// Firefox and browsers based on it.
+#[cfg(windows)]
+pub fn firefox_browsers() -> Vec<InstalledBrowser> {
+    // Only browsers built on Gecko ship this library
+    browsers().into_iter().filter(|b| b.exe.with_file_name("xul.dll").exists()).collect()
+}
+
+/// Browsers known to accept extensions from this app. Others only take them from their store
+/// or have not been tested.
+#[cfg(windows)]
+pub fn direct_browsers() -> Vec<String> {
+    let mut names: Vec<String> = browsers()
+        .iter()
+        .filter_map(|browser| {
+            let path = browser.exe.to_string_lossy().to_lowercase();
+            [("Helium", r"\helium\"), ("Chromium", r"\chromium\")]
+                .into_iter()
+                .find(|(_, folder)| path.contains(folder))
+                .map(|(name, _)| name.to_owned())
+        })
+        .collect();
+    names.dedup();
+    names
+}
+
 #[cfg(not(windows))]
-pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
+pub fn direct_browsers() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn firefox_browsers() -> Vec<InstalledBrowser> {
     const KNOWN: [(&str, &str); 9] = [
         ("firefox", "Firefox"),
         ("firefox-esr", "Firefox ESR"),
@@ -65,7 +94,7 @@ pub fn firefox_browsers() -> Vec<FirefoxBrowser> {
         .iter()
         .filter_map(|(command, name)| {
             let exe = dirs.iter().map(|dir| dir.join(command)).find(|exe| exe.is_file())?;
-            Some(FirefoxBrowser { name: name.to_string(), exe })
+            Some(InstalledBrowser { name: name.to_string(), exe })
         })
         .collect()
 }

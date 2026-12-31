@@ -124,17 +124,19 @@ function sourceText(source) {
 function browserRow(extension, browser, installed, update) {
   let status, action;
   const fromFolder = extension.source.kind === "folder";
+  const direct = browser === "chromium" && extension.direct;
   if (!installed) {
     status = t(fromFolder ? "newCommit" : "install", update);
   } else {
     if (update && fromFolder) status = t("newCommit", update);
     else if (update) status = installed.version === update ? t("newBuild", update) : t("updateTo", update);
     else if (installed.pending) status = t("pending");
-    else if (!installed.set_up) status = t("notSetUp");
+    else if (!installed.set_up) status = t(direct ? "confirmInBrowser" : "notSetUp");
+    else if (direct) status = t("installedDirectly");
     else status = t(browser === "firefox" && !installed.signed ? "unsigned" : "ready");
 
     const open = () => showSteps(extension, browser);
-    if (!installed.set_up) action = button("tonal small", t("setUp"), open);
+    if (!installed.set_up) action = button("tonal small", t(direct ? "confirm" : "setUp"), open);
     else if (installed.pending) action = button("tonal small", t("reload"), open);
     else action = iconButton("info", t("help"), open);
   }
@@ -173,13 +175,32 @@ function showSteps(extension, browser) {
   const file = copyable(path, () => call("reveal", { repo, browser }));
   const note = (text) => el("p", { textContent: t(text) });
 
+  const names = state.direct_browsers.join(", ");
+  const link = (label, onclick) => el("button", { className: "link", type: "button", textContent: t(label), onclick });
+  const switchDirect = async (on) => {
+    closeDialog();
+    if (!await run("set_direct", { repo, on })) return;
+    showSteps(state.extensions.find((other) => other.repo === repo), browser);
+  };
+
   let title, content;
-  if (browser === "chromium") {
+  if (browser === "chromium" && extension.direct) {
+    title = t("directTitle", name);
+    content = [
+      el("ol", {}, el("li", {}, t("directAsk", names)), el("li", {}, t("directEnable")), el("li", {}, t("directLater"))),
+      note("directProfiles"),
+      el("p", {}, t("directMissing"), " ", link("installAgain", () => switchDirect(true))),
+      el("p", {}, t("directOneProfile"), " ", link("loadByHand", () => switchDirect(false))),
+    ];
+  } else if (browser === "chromium") {
     const page = step("openPage", copyable("chrome://extensions"));
     title = t(pending ? "reloadTitle" : "setUpTitle", name);
     content = pending
       ? [el("ol", {}, page, step("clickReload"))]
       : [el("ol", {}, page, step("developerMode"), step("loadUnpacked", file)), note("folderNote")];
+    content.push(...(names
+      ? [el("div", { className: "launch" }, button("tonal small", t("installDirectly", names), () => confirmDirect(extension, switchDirect), "download"))]
+      : [note("onlyByHand")]));
   } else {
     const launch = el("div", { className: "launch" }, ...state.firefox_browsers.map((firefox) =>
       button("tonal small", t("openIn", firefox.name), () => call("open_in_firefox", { repo, name: firefox.name }), "open_in_new")));
@@ -291,9 +312,23 @@ function showSource(input, name, source, problem, unbuilt) {
       if (isNew) $("repo").value = "";
       const added = state.extensions.find((extension) => !known.has(extension.repo));
       toast(isNew ? t("added", added?.name) : t("applied", name));
+      if (isNew && added?.direct) showSteps(added, "chromium");
     }),
   ]);
   show(kind);
+}
+
+/* An extension that is already loaded becomes a new one for the browser. */
+function confirmDirect({ name, packages }, switchDirect) {
+  if (!packages.chromium.set_up && !packages.chromium.pending) return switchDirect(true);
+  closeDialog();
+  showDialog(t("directSwitch", name), [
+    el("p", { textContent: t("directWarning") }),
+    el("ol", {}, el("li", {}, t("directExport")), el("li", {}, t("directRemoveOld"))),
+  ], [
+    button("outlined", t("cancel"), closeDialog),
+    button("filled", t("installNow"), () => switchDirect(true)),
+  ]);
 }
 
 function confirmRemove({ repo, name }) {
@@ -331,7 +366,9 @@ $("add").addEventListener("submit", async (event) => {
   });
   if (worked) {
     $("repo").value = "";
-    toast(t("added", state.extensions.find((extension) => !known.has(extension.repo))?.name));
+    const added = state.extensions.find((extension) => !known.has(extension.repo));
+    toast(t("added", added?.name));
+    if (added?.direct) showSteps(added, "chromium");
   }
 });
 $("check").addEventListener("click", () => run("check"));

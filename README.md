@@ -34,13 +34,16 @@ Then paste the link to a GitHub repository, for example [NUCL3ARN30N/openinstrea
 
 ## Browsers
 
-Browsers do not let other programs install extensions on their own, so the first setup and the reload after an update take a few clicks.
+How much the app can do by itself depends on the browser.
 
-| Browser                                       | First setup                                                         | After an update                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| **Chrome / Edge / Brave** and other Chromium  | **Load unpacked** once in `chrome://extensions`                     | Press reload on the extension or restart the browser                    |
-| **Firefox**, add-on signed by Mozilla         | Open the `.xpi` in Firefox and confirm. It stays installed          | Open the new `.xpi`. Add-ons with their own update link update themselves |
-| **Firefox**, unsigned add-on                  | **Load Temporary Add-on** in `about:debugging`                      | Load it again. Firefox removes it whenever it closes                    |
+| Browser                                      | First setup                                                    | After an update                                                          |
+| -------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **Helium / Chromium** on Windows             | Installed directly. Confirm **Enable extension** once          | Nothing to do                                                            |
+| **Chrome / Edge / Brave** and other Chromium | **Load unpacked** once in `chrome://extensions`                | Press reload on the extension or restart the browser                     |
+| **Firefox**, add-on signed by Mozilla        | Open the `.xpi` in Firefox and confirm. It stays installed     | Open the new `.xpi`. Add-ons with their own update link update themselves |
+| **Firefox**, unsigned add-on                 | **Load Temporary Add-on** in `about:debugging`                 | Load it again. Firefox removes it whenever it closes                     |
+
+Direct installation offers the extension through the Windows registry (`HKCU\Software\Google\Chrome\Extensions`), as other desktop programs do. It applies to all profiles of the browser, and each asks once. Updates install as soon as the extension is idle, at the latest when the browser restarts. Chrome and Edge only accept extensions from their stores this way. Extensions you loaded by hand stay that way until you choose **Install directly**.
 
 Firefox ESR, Developer Edition and Nightly can keep unsigned add-ons: set `xpinstall.signatures.required` to `false` in `about:config` and open the `.xpi` there.
 
@@ -91,7 +94,7 @@ Browser Extensions/
             └── repository.xpi
 ```
 
-Chromium identifies an unpacked extension by its folder. After changing the storage folder you have to load the extensions again, and their settings start over.
+Chromium identifies an extension loaded by hand by its folder. After changing the storage folder you have to load those again, and their settings start over. Directly installed extensions are not affected.
 
 ## Publishing an Extension
 

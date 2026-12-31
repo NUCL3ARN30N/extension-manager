@@ -1,6 +1,6 @@
 [package]
 name = "extension-manager"
-version = "1.0.5"
+version = "1.0.6"
 description = "Installs and updates browser extensions from GitHub releases"
 authors = ["NUCL3ARN30N"]
 repository = "https://github.com/NUCL3ARN30N/extension-manager"
@@ -19,6 +19,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+ring = "0.17"
 sha2 = "0.10"
 sys-locale = "0.3"
 ureq = { version = "3", features = ["json"] }

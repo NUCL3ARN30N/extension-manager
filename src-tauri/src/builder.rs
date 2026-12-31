@@ -3,16 +3,16 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::io::Cursor;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::ZipWriter;
 
 use crate::error::{Result, err};
-use crate::package::{file_names, remove_dir, unpack_repo};
+use crate::package::{add_dir, file_names, remove_dir, unpack_repo};
 
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -64,7 +64,7 @@ fn build_in(dir: &Path, repo_archive: &[u8], command: &str, folder: &str) -> Res
     }
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let prefix = if folder.is_empty() { "build".to_owned() } else { format!("build/{folder}") };
-    add_dir(&mut writer, &built, &prefix)?;
+    add_dir(&mut writer, &built, &prefix, &|name| !name.ends_with("/node_modules"))?;
     Ok(writer.finish().map_err(|e| err("io", e))?.into_inner())
 }
 
@@ -135,24 +135,6 @@ fn last_lines(log: &str) -> String {
     let text = lines[lines.len().saturating_sub(4)..].join(" ");
     let start = text.char_indices().rev().nth(299).map_or(0, |(i, _)| i);
     text[start..].to_owned()
-}
-
-fn add_dir(writer: &mut ZipWriter<Cursor<Vec<u8>>>, dir: &Path, prefix: &str) -> Result<()> {
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect::<Result<_>>()?;
-    entries.sort();
-    for path in entries {
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let name = format!("{prefix}/{file_name}");
-        let kind = fs::symlink_metadata(&path)?;
-        if kind.is_dir() && file_name != "node_modules" {
-            add_dir(writer, &path, &name)?;
-        } else if kind.is_file() {
-            writer.start_file(name.as_str(), options).map_err(|e| err("io", e))?;
-            writer.write_all(&fs::read(&path)?)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

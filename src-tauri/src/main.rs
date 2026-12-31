@@ -4,15 +4,18 @@ mod app_update;
 mod background;
 mod builder;
 mod commands;
+mod crx;
 mod error;
 mod github;
 mod manager;
 mod package;
+mod sideload;
 mod system;
 
 use tauri::{Manager as _, WindowEvent};
 
 use manager::Manager;
+use sideload::Sideload;
 
 fn main() {
     tauri::Builder::default()
@@ -30,6 +33,7 @@ fn main() {
             commands::folders,
             commands::remove,
             commands::mark_set_up,
+            commands::set_direct,
             commands::change_settings,
             commands::choose_storage,
             commands::open_storage,
@@ -42,7 +46,11 @@ fn main() {
         .setup(|app| {
             let config = app.path().app_config_dir()?.join("config.json");
             let storage = app.path().home_dir()?.join("Browser Extensions");
-            let manager = Manager::load(config, storage);
+            let direct = config.with_file_name("direct");
+            let mut manager = Manager::load(config, storage);
+            if !system::direct_browsers().is_empty() {
+                manager = manager.with_sideload(Sideload::new(direct, sideload::REGISTRY));
+            }
             // The entry can also be changed outside the app
             let mut settings = manager.data().settings;
             let in_background = settings.background;

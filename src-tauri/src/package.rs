@@ -293,6 +293,32 @@ fn read_json(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Valu
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
+/// Adds a folder to an archive, without the files and folders that `include` rejects.
+pub fn add_dir(
+    writer: &mut ZipWriter<Cursor<Vec<u8>>>,
+    dir: &Path,
+    prefix: &str,
+    include: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect::<Result<_>>()?;
+    entries.sort();
+    for path in entries {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = if prefix.is_empty() { file_name.into_owned() } else { format!("{prefix}/{file_name}") };
+        let kind = fs::symlink_metadata(&path)?;
+        if !include(&name) {
+            continue;
+        }
+        if kind.is_dir() {
+            add_dir(writer, &path, &name, include)?;
+        } else if kind.is_file() {
+            writer.start_file(name.as_str(), SimpleFileOptions::default()).map_err(|e| err("io", e))?;
+            writer.write_all(&fs::read(&path)?)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn file_names(bytes: &[u8]) -> Result<Vec<String>> {
     let archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("badPackage", e))?;
     Ok(archive.file_names().flatten().map(|name| name.to_string()).collect())
