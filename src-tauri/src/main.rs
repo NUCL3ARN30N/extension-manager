@@ -51,6 +51,9 @@ fn main() {
             if !system::direct_browsers().is_empty() {
                 manager = manager.with_sideload(Sideload::new(direct, sideload::REGISTRY));
             }
+            if let Err(e) = system::repair_autostart() {
+                eprintln!("autostart: {e}");
+            }
             // The entry can also be changed outside the app
             let mut settings = manager.data().settings;
             let in_background = settings.background;

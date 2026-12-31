@@ -107,10 +107,31 @@ const NAME: &str = "Extension Manager";
 
 #[cfg(windows)]
 pub fn autostart() -> bool {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(RUN_KEY)
-        .and_then(|run| run.get_value::<String, _>(NAME))
-        .is_ok()
+    autostart_command().is_some()
+}
+
+/// Points the entry to this program if the one it starts is gone, such as after installing
+/// the app to another folder. A working entry of another copy is left alone.
+pub fn repair_autostart() -> std::io::Result<()> {
+    if autostart_command().is_some_and(|command| is_outdated(&command)) { set_autostart(true) } else { Ok(()) }
+}
+
+/// Whether the program in a command such as `"C:\folder\app.exe" --hidden` does not exist.
+fn is_outdated(command: &str) -> bool {
+    let program = command.strip_prefix('"').and_then(|rest| rest.split('"').next());
+    program.is_some_and(|program| !program.is_empty() && !PathBuf::from(program).exists())
+}
+
+#[cfg(windows)]
+fn autostart_command() -> Option<String> {
+    let run = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(RUN_KEY).ok()?;
+    run.get_value(NAME).ok()
+}
+
+#[cfg(not(windows))]
+fn autostart_command() -> Option<String> {
+    let entry = std::fs::read_to_string(autostart_file()?).ok()?;
+    entry.lines().find_map(|line| line.strip_prefix("Exec=")).map(str::to_owned)
 }
 
 #[cfg(windows)]
@@ -161,6 +182,22 @@ pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
         match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_outdated_autostart() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(!is_outdated(&format!("\"{}\" {HIDDEN_FLAG}", exe.display())));
+        assert!(is_outdated(&format!("\"{}\" {HIDDEN_FLAG}", exe.with_file_name("gone app.exe").display())));
+        // Not written by this app
+        for command in ["", "\"\"", "app.exe --hidden"] {
+            assert!(!is_outdated(command), "{command}");
         }
     }
 }
