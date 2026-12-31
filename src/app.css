@@ -107,6 +107,14 @@ dialog p { margin-top: 12px; color: var(--t2); }
 dialog ol { margin-top: 16px; padding-left: 20px; }
 dialog li { margin-top: 12px; }
 dialog li::marker { color: var(--acl); font-weight: 500; }
+.labelled { display: block; margin-top: 16px; font-weight: 500; }
+.labelled .field { display: block; width: 100%; margin-top: 6px; font-weight: 400; }
+.labelled small { margin-top: 6px; font-weight: 400; }
+select.field { cursor: pointer; }
+select.field option { background: var(--inp); }
+dialog .segmented { margin-top: 16px; }
+dialog .segmented label { flex-basis: 0; }
+dialog .error { padding: 0; margin-top: 16px; color: var(--ac2); user-select: text; }
 .copy {
   display: flex; align-items: center; gap: 4px; margin-top: 6px; padding: 4px 4px 4px 12px;
   background: var(--inp); border-radius: var(--shape-md);

@@ -2,6 +2,7 @@
 
 mod app_update;
 mod background;
+mod builder;
 mod commands;
 mod error;
 mod github;
@@ -24,6 +25,9 @@ fn main() {
             commands::add,
             commands::check,
             commands::update,
+            commands::set_source,
+            commands::versions,
+            commands::folders,
             commands::remove,
             commands::mark_set_up,
             commands::change_settings,

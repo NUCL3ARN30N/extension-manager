@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result, err};
 
 const API: &str = "https://api.github.com/repos";
+const ARCHIVE: &str = "https://codeload.github.com";
 const USER_AGENT: &str = concat!("extension-manager/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
 
@@ -18,12 +19,61 @@ pub enum Browser {
     Firefox,
 }
 
-#[derive(Debug, Deserialize)]
+/// Where an extension comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Source {
+    /// The files of a release: the one with this tag, or else the newest
+    Release {
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        prerelease: bool,
+    },
+    /// A folder of the repository at its newest commit
+    Folder {
+        /// The default branch if empty
+        #[serde(default)]
+        branch: String,
+        #[serde(default)]
+        path: String,
+        /// Command that creates the folder, for projects that only publish uncompiled code
+        #[serde(default)]
+        build: String,
+    },
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self::Release { tag: None, prerelease: false }
+    }
+}
+
+impl Source {
+    /// Trims what the user typed and makes sure the folder stays inside the repository.
+    pub fn normalized(self) -> Result<Self> {
+        let Self::Folder { branch, path, build } = self else { return Ok(self) };
+        let slashes = path.replace('\\', "/");
+        let parts: Vec<&str> =
+            slashes.split('/').map(str::trim).filter(|part| !part.is_empty() && *part != ".").collect();
+        if parts.iter().any(|part| *part == ".." || part.contains(':')) {
+            return Err(err("noFolder", path));
+        }
+        Ok(Self::Folder { branch: branch.trim().into(), path: parts.join("/"), build: build.trim().into() })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct Release {
     pub tag_name: String,
     pub name: Option<String>,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    /// Sorts by date as text, such as "2026-12-31T09:43:20Z"
+    #[serde(default)]
+    pub published_at: Option<String>,
     pub assets: Vec<Asset>,
 }
 
@@ -88,7 +138,7 @@ fn score(name: &str, browser: Browser) -> Option<impl Ord + use<>> {
         Browser::Chromium => (chrome || relative, firefox),
         Browser::Firefox => (firefox, chrome || relative),
     };
-    let elsewhere = has(&["windows", "win", "win32", "win64", "linux", "macos", "darwin", "android", "ios"]);
+    let elsewhere = has(&["windows", "win", "win32", "win64", "linux", "macos", "darwin", "android", "ios", "mac", "x64", "x86", "arm64", "amd64"]);
     let only_relative = relative && !chrome;
 
     let kind = match (extension.to_lowercase().as_str(), browser) {
@@ -129,8 +179,9 @@ fn words(text: &str) -> Vec<String> {
     words
 }
 
-/// Accepts "owner/name" and any GitHub link into the repository.
-pub fn parse_repo(input: &str) -> Result<String> {
+/// Accepts "owner/name" and any GitHub link into the repository. A link to a folder also
+/// returns that folder as the source.
+pub fn parse_repo(input: &str) -> Result<(String, Option<Source>)> {
     let invalid = || err("invalidRepo", input);
     let path = input.trim();
     let path = path.strip_prefix("https://").or_else(|| path.strip_prefix("http://")).unwrap_or(path);
@@ -147,7 +198,17 @@ pub fn parse_repo(input: &str) -> Result<String> {
         && !name.starts_with("..")
         && name != "."
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    if owner_ok && name_ok { Ok(format!("{owner}/{name}")) } else { Err(invalid()) }
+    if !owner_ok || !name_ok {
+        return Err(invalid());
+    }
+    let source = match (parts.next(), parts.next()) {
+        (Some("tree"), Some(branch)) if !branch.is_empty() => {
+            let path = parts.collect::<Vec<_>>().join("/").replace("%20", " ");
+            Some(Source::Folder { branch: branch.into(), path, build: String::new() }.normalized()?)
+        }
+        _ => None,
+    };
+    Ok((format!("{owner}/{name}"), source))
 }
 
 fn agent() -> ureq::Agent {
@@ -180,19 +241,133 @@ fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
 pub fn latest_release(repo: &str) -> Result<Release> {
     match get_json(&format!("{API}/{repo}/releases/latest")) {
         Err(e) if e.code == "notFound" => {
-            let releases: Vec<Release> = get_json(&format!("{API}/{repo}/releases?per_page=10"))?;
-            releases.into_iter().find(|r| !r.draft).ok_or_else(|| err("noRelease", ""))
+            releases(repo, 10)?.into_iter().next().ok_or_else(|| err("noRelease", ""))
         }
         result => result,
     }
 }
 
-pub fn download(asset: &Asset) -> Result<Vec<u8>> {
-    let bytes = agent()
-        .get(&asset.browser_download_url)
+/// Published releases, newest first.
+pub fn releases(repo: &str, count: u32) -> Result<Vec<Release>> {
+    let mut releases: Vec<Release> = get_json(&format!("{API}/{repo}/releases?per_page={count}"))?;
+    releases.retain(|release| !release.draft);
+    Ok(releases)
+}
+
+pub fn release_by_tag(repo: &str, tag: &str) -> Result<Release> {
+    get_json(&format!("{API}/{repo}/releases/tags/{}", encode(tag)))
+        .map_err(|e| if e.code == "notFound" { err("noVersion", tag) } else { e })
+}
+
+/// ID of the newest commit that changed the folder.
+pub fn latest_commit(repo: &str, branch: &str, path: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Commit {
+        sha: String,
+    }
+    let mut url = format!("{API}/{repo}/commits?per_page=1");
+    if !path.is_empty() {
+        url += &format!("&path={}", encode(path));
+    }
+    if !branch.is_empty() {
+        url += &format!("&sha={}", encode(branch));
+    }
+    let commits: Vec<Commit> =
+        get_json(&url).map_err(|e| if e.code == "notFound" { err("noBranch", branch) } else { e })?;
+    commits.into_iter().next().map(|commit| commit.sha).ok_or_else(|| err("noFolder", path))
+}
+
+pub fn branches(repo: &str) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Branch {
+        name: String,
+    }
+    let branches: Vec<Branch> = get_json(&format!("{API}/{repo}/branches?per_page=100"))?;
+    Ok(branches.into_iter().map(|branch| branch.name).collect())
+}
+
+/// Paths of all files in the repository.
+pub fn files(repo: &str, branch: &str) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Tree {
+        tree: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        path: String,
+    }
+    let branch = if branch.is_empty() { "HEAD" } else { branch };
+    let tree: Tree = get_json(&format!("{API}/{repo}/git/trees/{}?recursive=1", encode(branch)))?;
+    Ok(tree.tree.into_iter().map(|entry| entry.path).collect())
+}
+
+/// Folders with a file of this name, those closest to the top first.
+pub fn folders_with(files: &[String], name: &str) -> Vec<String> {
+    let mut folders: Vec<String> = files
+        .iter()
+        .filter_map(|file| file.strip_suffix(name))
+        .filter(|folder| folder.is_empty() || folder.ends_with('/'))
+        .map(|folder| folder.trim_end_matches('/').to_owned())
+        .collect();
+    folders.sort_by_key(|folder| (folder.split('/').filter(|part| !part.is_empty()).count(), folder.clone()));
+    folders
+}
+
+/// The usual command for the Node.js project around the extension. `folder` narrows down
+/// where the extension is.
+pub fn suggest_build(files: &[String], folder: &str) -> Option<String> {
+    let contains = |outer: &str, inner: &str| {
+        outer.is_empty() || inner == outer || inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'))
+    };
+    let projects = folders_with(files, "package.json");
+    let extensions = folders_with(files, "manifest.json");
+    let extension = extensions
+        .iter()
+        .filter(|path| contains(folder, path))
+        // The usual place for the manifest.json of a website
+        .min_by_key(|path| path.rsplit('/').next() == Some("public"))
+        .map_or(folder, String::as_str);
+    let project = projects.iter().rev().find(|project| contains(project, extension)).or(projects.first())?;
+    let has = |name: &str| {
+        let path = if project.is_empty() { name.to_owned() } else { format!("{project}/{name}") };
+        files.contains(&path)
+    };
+    let command = if has("pnpm-lock.yaml") {
+        "npx --yes pnpm install && npx --yes pnpm run build"
+    } else if has("yarn.lock") {
+        "npx --yes yarn install && npx --yes yarn run build"
+    } else if has("package-lock.json") {
+        "npm ci && npm run build"
+    } else {
+        "npm install && npm run build"
+    };
+    Some(if project.is_empty() { command.to_owned() } else { format!("cd \"{project}\" && {command}") })
+}
+
+/// The whole repository at a commit as a zip with a single folder at the top.
+pub fn download_repo(repo: &str, commit: &str) -> Result<Vec<u8>> {
+    get_bytes(&format!("{ARCHIVE}/{repo}/zip/{commit}"))
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn get_bytes(url: &str) -> Result<Vec<u8>> {
+    agent()
+        .get(url)
         .call()
         .and_then(|mut r| r.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec())
-        .map_err(request_error)?;
+        .map_err(request_error)
+}
+
+pub fn download(asset: &Asset) -> Result<Vec<u8>> {
+    let bytes = get_bytes(&asset.browser_download_url)?;
     if let Some(expected) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
         let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         if !actual.eq_ignore_ascii_case(expected) {
@@ -217,7 +392,7 @@ mod tests {
                 browser_download_url: String::new(),
             })
             .collect();
-        Release { tag_name: tag.into(), name: Some(title.into()), draft: false, assets }
+        Release { tag_name: tag.into(), name: Some(title.into()), draft: false, prerelease: false, published_at: None, assets }
     }
 
     fn picks(assets: &[&str]) -> (Option<String>, Option<String>) {
@@ -280,6 +455,33 @@ mod tests {
     }
 
     #[test]
+    fn suggests_folders_and_build_commands() {
+        let files = |list: &str| list.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let repo = files("README.md app/public/manifest.json app/package.json ext/package.json ext/package-lock.json ext/src/manifest.json a/webmanifest.json");
+        assert_eq!(folders_with(&repo, "manifest.json"), ["app/public", "ext/src"]);
+        for folder in ["", "ext", "ext/src"] {
+            assert_eq!(suggest_build(&repo, folder).unwrap(), r#"cd "ext" && npm ci && npm run build"#);
+        }
+        let repo = files("package.json yarn.lock src/manifest.json");
+        assert!(suggest_build(&repo, "src").unwrap().starts_with("npx --yes yarn install"));
+        assert_eq!(suggest_build(&files("manifest.json"), ""), None);
+    }
+
+    #[test]
+    fn keeps_folders_inside_the_repository() {
+        let normalize = |path: &str| {
+            Source::Folder { branch: " main ".into(), path: path.into(), build: String::new() }.normalized()
+        };
+        let folder = |path: &str| Source::Folder { branch: "main".into(), path: path.into(), build: "".into() };
+        assert_eq!(normalize(" /a\\b/./c/ ").unwrap(), folder("a/b/c"));
+        assert_eq!(normalize("").unwrap(), folder(""));
+        for path in ["..", "a/../../b", "C:/Windows", "a\\..\\.."] {
+            assert!(normalize(path).is_err(), "{path}");
+        }
+        assert_eq!(encode("feature/a b"), "feature%2Fa%20b");
+    }
+
+    #[test]
     fn parses_repositories() {
         for input in [
             "o-1/my.ext",
@@ -287,8 +489,20 @@ mod tests {
             "https://github.com/o-1/my.ext.git",
             "github.com/o-1/my.ext/releases/latest?x=1#y",
         ] {
-            assert_eq!(parse_repo(input).unwrap(), "o-1/my.ext", "{input}");
+            assert_eq!(parse_repo(input).unwrap(), ("o-1/my.ext".into(), None), "{input}");
         }
+        let folder = |branch: &str, path: &str| {
+            Some(Source::Folder { branch: branch.into(), path: path.into(), build: String::new() })
+        };
+        for (input, source) in [
+            ("https://github.com/o/r/tree/master/webextension", folder("master", "webextension")),
+            ("https://github.com/o/r/tree/main/a/b%20c/", folder("main", "a/b c")),
+            ("https://github.com/o/r/tree/main", folder("main", "")),
+            ("https://github.com/o/r/issues/1", None),
+        ] {
+            assert_eq!(parse_repo(input).unwrap(), ("o/r".into(), source), "{input}");
+        }
+        assert!(parse_repo("https://github.com/o/r/tree/main/../..").is_err());
         for input in ["", "owner", "owner/", "owner/..", "../x", "https://example.com/a/b", "a b/c", "a/b\\c"] {
             assert!(parse_repo(input).is_err(), "{input}");
         }

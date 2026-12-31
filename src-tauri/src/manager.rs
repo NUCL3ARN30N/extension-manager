@@ -3,14 +3,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::app_update;
+use crate::builder;
 use crate::error::{Error, Result, err};
-use crate::github::{self, Browser};
+use crate::github::{self, Browser, Release, Source};
 use crate::package::{Package, copy_dir, remove_dir};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ impl Settings {
         self.background || self.minimize_to_tray
     }
 
-    fn browsers(&self) -> Vec<Browser> {
+    pub fn browsers(&self) -> Vec<Browser> {
         let enabled = [(self.chromium, Browser::Chromium), (self.firefox, Browser::Firefox)];
         enabled.into_iter().filter_map(|(on, browser)| on.then_some(browser)).collect()
     }
@@ -62,6 +64,7 @@ impl Settings {
 pub struct Extension {
     /// "owner/name" on GitHub
     pub repo: String,
+    pub source: Source,
     pub name: String,
     pub description: String,
     pub icon: Option<String>,
@@ -70,6 +73,8 @@ pub struct Extension {
     pub updates: BTreeMap<Browser, String>,
     /// Downloads that turned out not to work in a browser, by fingerprint
     unsupported: BTreeMap<Browser, String>,
+    /// Fingerprints of release files that are something else
+    not_extensions: Vec<String>,
     #[serde(skip_deserializing)]
     pub error: Option<Error>,
 }
@@ -79,6 +84,12 @@ pub struct Extension {
 pub struct Installed {
     /// Fingerprint of the release file this came from
     asset: String,
+    /// Name of that file
+    file: String,
+    /// When its release was published
+    released: String,
+    /// The commit, if it came from a folder of the repository
+    pub commit: Option<String>,
     pub version: String,
     pub signed: bool,
     /// The user has added it to the browser
@@ -219,16 +230,30 @@ impl Manager {
             .ok_or_else(|| err("notFound", repo))
     }
 
-    pub fn add(&self, input: &str) -> Result<()> {
-        let repo = github::parse_repo(input)?;
+    /// Without a source it uses the folder in the link, the releases, or the repository itself
+    /// if the releases contain no extension.
+    pub fn add(&self, input: &str, source: Option<Source>) -> Result<()> {
+        let (repo, linked) = github::parse_repo(input)?;
+        let source = source.map(Source::normalized).transpose()?.or(linked);
         let _work = lock(&self.work);
         let Data { settings, extensions, .. } = self.data();
         if extensions.iter().any(|e| e.repo.eq_ignore_ascii_case(&repo)) {
             return Err(err("duplicate", repo));
         }
         let name = repo.rsplit('/').next().unwrap_or(&repo).to_owned();
-        let mut extension = Extension { repo: repo.clone(), name, ..Default::default() };
-        let result = refresh(&mut extension, &settings, true);
+        let new = |source| Extension { repo: repo.clone(), source, name: name.clone(), ..Default::default() };
+        let mut extension = new(source.clone().unwrap_or_default());
+        let mut result = refresh(&mut extension, &settings, true);
+        let without_release = |e: &Error| ["noRelease", "noPackage", "noManifest"].contains(&e.code);
+        if source.is_none() && result.as_ref().is_err_and(without_release) {
+            let (branch, path, build) = Default::default();
+            let mut from_repo = new(Source::Folder { branch, path, build });
+            match refresh(&mut from_repo, &settings, true) {
+                Ok(()) => (extension, result) = (from_repo, Ok(())),
+                Err(e) if e.code == "needsBuild" => result = Err(e),
+                Err(_) => {}
+            }
+        }
         if result.is_err() {
             let _ = remove_files(&settings.storage, &repo);
             return result;
@@ -248,6 +273,28 @@ impl Manager {
         let result = refresh(&mut extension, &settings, install);
         extension.error = result.as_ref().err().cloned();
         self.store(extension)?;
+        result
+    }
+
+    /// Switches to another version or folder. Nothing changes if that does not work.
+    pub fn set_source(&self, repo: &str, source: Source) -> Result<()> {
+        let _work = lock(&self.work);
+        let before = self.extension(repo)?;
+        let settings = self.data().settings;
+        let mut extension = before.clone();
+        extension.source = source.normalized()?;
+        extension.error = None;
+        extension.unsupported.clear();
+        for package in extension.packages.values_mut() {
+            // Allow older versions
+            package.released.clear();
+        }
+        let result = refresh(&mut extension, &settings, true);
+        let assets = |e: &Extension| e.packages.values().map(|p| p.asset.clone()).collect::<Vec<_>>();
+        if result.is_ok() || assets(&extension) != assets(&before) {
+            extension.error = result.as_ref().err().cloned();
+            self.store(extension)?;
+        }
         result
     }
 
@@ -323,48 +370,40 @@ impl Manager {
     }
 }
 
+/// A package that is ready to be written to the storage folder.
+struct Ready {
+    browser: Browser,
+    installed: Installed,
+    bytes: Rc<Vec<u8>>,
+    /// Folder inside the archive of a repository
+    folder: Option<String>,
+}
+
+impl Ready {
+    fn open(&self) -> Result<Package<'_>> {
+        match &self.folder {
+            Some(folder) => Package::open_folder(&self.bytes, folder, self.browser),
+            None => Package::open(&self.bytes),
+        }
+    }
+}
+
+/// Looks for the version the source asks for. Everything is downloaded and checked before
+/// the first file is replaced, so that a bad download leaves the extension as it was.
 fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Result<()> {
-    let release = github::latest_release(&extension.repo)?;
     extension.updates.clear();
-    let mut downloaded: Option<(u64, Vec<u8>)> = None;
-    let mut not_an_extension = None;
-
-    for browser in settings.browsers() {
-        // Can be missing for a moment while a release is being replaced
-        let Some(asset) = release.asset_for(browser) else { continue };
-        let fingerprint = asset.fingerprint();
-        let path = package_path(&settings.storage, &extension.repo, browser);
-        let current = extension.packages.get(&browser);
-        if extension.unsupported.get(&browser) == Some(&fingerprint)
-            || current.is_some_and(|p| p.asset == fingerprint && path.exists())
-        {
-            continue;
+    let ready = match extension.source.clone() {
+        Source::Release { tag, prerelease } => {
+            from_releases(extension, settings, install, tag.as_deref(), prerelease)?
         }
-        extension.updates.insert(browser, release.version());
-        if !install {
-            continue;
+        Source::Folder { branch, path, build } => {
+            from_folder(extension, settings, install, &branch, &path, &build)?
         }
-
-        if downloaded.as_ref().is_none_or(|(id, _)| *id != asset.id) {
-            downloaded = Some((asset.id, github::download(asset)?));
-        }
-        let Some((_, bytes)) = &downloaded else { continue };
-        let mut package = match Package::open(bytes) {
-            // Such as real source code. The other browser may still have a proper download.
-            Err(e) if e.code == "noManifest" => {
-                extension.unsupported.insert(browser, fingerprint);
-                extension.updates.remove(&browser);
-                not_an_extension = Some(e);
-                continue;
-            }
-            package => package?,
-        };
-        if browser == Browser::Firefox && !package.runs_in_firefox() {
-            extension.unsupported.insert(browser, fingerprint);
-            extension.updates.remove(&browser);
-            continue;
-        }
-        match browser {
+    };
+    for ready in ready {
+        let mut package = ready.open()?;
+        let path = package_path(&settings.storage, &extension.repo, ready.browser);
+        match ready.browser {
             Browser::Chromium => package.unpack(&path)?,
             Browser::Firefox => package.save(&path)?,
         }
@@ -375,35 +414,209 @@ fn refresh(extension: &mut Extension, settings: &Settings, install: bool) -> Res
             extension.description = description;
         }
         extension.icon = package.icon().or(extension.icon.take());
-        let set_up = extension.packages.get(&browser).is_some_and(|p| p.set_up);
-        extension.packages.insert(
-            browser,
-            Installed {
-                asset: fingerprint,
-                version: package.version(),
-                signed: package.is_signed(),
-                set_up,
-                pending: set_up,
-                path: PathBuf::new(),
-            },
-        );
-        extension.updates.remove(&browser);
+        let set_up = extension.packages.get(&ready.browser).is_some_and(|p| p.set_up);
+        let installed = Installed {
+            version: package.version(),
+            signed: package.is_signed(),
+            set_up,
+            pending: set_up,
+            ..ready.installed
+        };
+        extension.packages.insert(ready.browser, installed);
+        extension.updates.remove(&ready.browser);
     }
-    if !extension.packages.is_empty() || !extension.updates.is_empty() {
-        return Ok(());
+    Ok(())
+}
+
+fn from_releases(
+    extension: &mut Extension,
+    settings: &Settings,
+    install: bool,
+    tag: Option<&str>,
+    prerelease: bool,
+) -> Result<Vec<Ready>> {
+    let repo = extension.repo.clone();
+    let first = match tag {
+        Some(tag) => vec![github::release_by_tag(&repo, tag)?],
+        None if prerelease => github::releases(&repo, 30)?,
+        None => vec![github::latest_release(&repo)?],
+    };
+    let mut reason = err("noPackage", "");
+    for release in &first {
+        if let Some(ready) = from_release(extension, settings, install, release, tag.is_some(), &mut reason)? {
+            return Ok(ready);
+        }
     }
-    // Say why there is nothing to install
-    if let Some(e) = not_an_extension {
-        return Err(e);
+    // Repositories with several products can have something else in the latest release
+    if tag.is_none() && !prerelease {
+        for release in github::releases(&repo, 30)? {
+            if release.prerelease || first.iter().any(|r| r.tag_name == release.tag_name) {
+                continue;
+            }
+            if let Some(ready) = from_release(extension, settings, install, &release, false, &mut reason)? {
+                return Ok(ready);
+            }
+        }
     }
+    if extension.packages.is_empty() { Err(reason) } else { Ok(Vec::new()) }
+}
+
+/// `None` if the release does not contain an extension.
+fn from_release(
+    extension: &mut Extension,
+    settings: &Settings,
+    install: bool,
+    release: &Release,
+    fixed: bool,
+    reason: &mut Error,
+) -> Result<Option<Vec<Ready>>> {
+    let date = release.published_at.clone().unwrap_or_default();
+    let mut found = false;
+    let mut ready = Vec::new();
+    let mut downloaded: Option<(u64, Rc<Vec<u8>>)> = None;
+    for browser in settings.browsers() {
+        // Can be missing for a moment while a release is being replaced
+        let Some(asset) = release.asset_for(browser) else { continue };
+        let fingerprint = asset.fingerprint();
+        if extension.not_extensions.contains(&fingerprint) {
+            continue;
+        }
+        let path = package_path(&settings.storage, &extension.repo, browser);
+        let current = extension.packages.get(&browser).filter(|_| path.exists());
+        // Never go back to an older release on its own
+        let outdated = |p: &Installed| !fixed && !date.is_empty() && date < p.released;
+        if extension.unsupported.get(&browser) == Some(&fingerprint)
+            || current.is_some_and(|p| p.asset == fingerprint || outdated(p))
+        {
+            found = true;
+            continue;
+        }
+        // A file with another name may belong to another product, so look inside
+        let familiar = current.is_none_or(|p| p.file.is_empty() || same_file(&p.file, &asset.name));
+        if !install && familiar {
+            found = true;
+            extension.updates.insert(browser, release.version());
+            continue;
+        }
+
+        let bytes = match &downloaded {
+            Some((id, bytes)) if *id == asset.id => bytes.clone(),
+            _ => Rc::new(github::download(asset)?),
+        };
+        downloaded = Some((asset.id, bytes.clone()));
+        let package = match Package::open(&bytes) {
+            Err(e) if e.code == "noManifest" => {
+                extension.not_extensions.push(fingerprint);
+                *reason = e;
+                continue;
+            }
+            package => package?,
+        };
+        found = true;
+        if browser == Browser::Firefox && !package.runs_in_firefox() {
+            extension.unsupported.insert(browser, fingerprint);
+            continue;
+        }
+        if !install {
+            extension.updates.insert(browser, release.version());
+            continue;
+        }
+        let installed = Installed {
+            asset: fingerprint,
+            file: asset.name.clone(),
+            released: date.clone(),
+            ..Default::default()
+        };
+        ready.push(Ready { browser, installed, bytes, folder: None });
+    }
+    if found {
+        return Ok(Some(ready));
+    }
+    // Say so if there is only something for a browser that is turned off
     let enabled = settings.browsers();
-    let off = [(Browser::Chromium, "Chromium"), (Browser::Firefox, "Firefox")]
-        .into_iter()
-        .find(|(browser, _)| !enabled.contains(browser) && release.asset_for(*browser).is_some());
-    Err(match off {
-        Some((_, name)) => err("turnedOff", name),
-        None => err("noPackage", ""),
-    })
+    let off = [(Browser::Chromium, "Chromium"), (Browser::Firefox, "Firefox")].into_iter().find(|(b, _)| {
+        let asset = release.asset_for(*b);
+        !enabled.contains(b) && asset.is_some_and(|a| !extension.not_extensions.contains(&a.fingerprint()))
+    });
+    match off {
+        Some((_, name)) if extension.packages.is_empty() => Err(err("turnedOff", name)),
+        Some(_) => Ok(Some(ready)),
+        None => Ok(None),
+    }
+}
+
+/// Whether two file names only differ in their version.
+fn same_file(a: &str, b: &str) -> bool {
+    let plain = |name: &str| name.replace(|c: char| c.is_ascii_digit() || c == '.', "");
+    plain(a) == plain(b)
+}
+
+fn from_folder(
+    extension: &mut Extension,
+    settings: &Settings,
+    install: bool,
+    branch: &str,
+    path: &str,
+    build: &str,
+) -> Result<Vec<Ready>> {
+    let repo = extension.repo.clone();
+    // A build can depend on every file, and its folder is not part of the repository
+    let watched = if build.is_empty() { path } else { "" };
+    let mut commit = github::latest_commit(&repo, branch, watched)?;
+    let fingerprint = |commit: &str, path: &str| [commit, path, build].join("|");
+
+    let mut ready = Vec::new();
+    let mut downloaded: Option<Rc<Vec<u8>>> = None;
+    let mut folder = path.to_owned();
+    for browser in settings.browsers() {
+        let asset = fingerprint(&commit, &folder);
+        let exists = package_path(&settings.storage, &repo, browser).exists();
+        if extension.unsupported.get(&browser) == Some(&asset)
+            || extension.packages.get(&browser).is_some_and(|p| p.asset == asset && exists)
+        {
+            continue;
+        }
+        if !install {
+            extension.updates.insert(browser, short(&commit));
+            continue;
+        }
+        let bytes = match &downloaded {
+            Some(bytes) => bytes.clone(),
+            None => {
+                let archive = github::download_repo(&repo, &commit)?;
+                let archive = if build.is_empty() { archive } else { builder::build(&archive, build, path)? };
+                downloaded.insert(Rc::new(archive)).clone()
+            }
+        };
+        let package = Package::open_folder(&bytes, &folder, browser)?;
+        if let Some(file) = package.missing_file() {
+            return Err(err("needsBuild", file));
+        }
+        if folder != package.folder() {
+            // Remember the folder that was found, to only follow its changes from now on
+            folder = package.folder().to_owned();
+            if build.is_empty() {
+                commit = github::latest_commit(&repo, branch, &folder)?;
+            }
+            extension.source =
+                Source::Folder { branch: branch.into(), path: folder.clone(), build: build.into() };
+        }
+        let asset = fingerprint(&commit, &folder);
+        if browser == Browser::Firefox && !package.runs_in_firefox() {
+            extension.unsupported.insert(browser, asset);
+            continue;
+        }
+        let installed = Installed { asset, commit: Some(short(&commit)), ..Default::default() };
+        ready.push(Ready { browser, installed, bytes, folder: Some(folder.clone()) });
+    }
+    if ready.is_empty() && extension.packages.is_empty() && extension.updates.is_empty() {
+        return Err(err("noPackage", ""));
+    }
+    Ok(ready)
+}
+
+fn short(commit: &str) -> String {
+    commit.chars().take(7).collect()
 }
 
 #[cfg(test)]
@@ -476,7 +689,7 @@ mod tests {
     fn installs_a_finished_extension_called_source() {
         let dir = temp("source");
         let manager = Manager::load(dir.join("config.json"), dir.join("store"));
-        manager.add("https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies").unwrap();
+        manager.add("https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies", None).unwrap();
         let extension = manager.data().extensions.remove(0);
         assert_eq!(extension.packages.keys().collect::<Vec<_>>(), [&Browser::Chromium]);
         assert!(extension.packages[&Browser::Chromium].path.join("manifest.json").exists());
@@ -493,8 +706,8 @@ mod tests {
         let dir = temp("github");
         let manager = Manager::load(dir.join("config.json"), dir.join("store"));
         let repo = "NUCL3ARN30N/openinstreamtube";
-        manager.add(&format!("https://github.com/{repo}")).unwrap();
-        assert_eq!(manager.add(repo).unwrap_err().code, "duplicate");
+        manager.add(&format!("https://github.com/{repo}"), None).unwrap();
+        assert_eq!(manager.add(repo, None).unwrap_err().code, "duplicate");
         let extension = manager.data().extensions.remove(0);
         assert_eq!(extension.name, "Open in Stream Tube");
         assert!(extension.icon.is_some());

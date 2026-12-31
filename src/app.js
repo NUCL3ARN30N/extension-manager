@@ -2,6 +2,8 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 const BROWSERS = { chromium: "Chromium", firefox: "Firefox" };
 
+const SETUP_HELPS = ["noRelease", "noPackage", "noManifest", "noFolder", "noBranch", "needsBuild"];
+
 let state;
 let busy = false;
 
@@ -36,14 +38,14 @@ function toast(text, duration = 3000) {
 const errorText = (error) => error?.code ? t("error_" + error.code, error.detail) : String(error);
 
 /* Runs a command that returns the new state. Returns whether it worked. */
-async function run(command, args) {
+async function run(command, args, onError = (error) => toast(errorText(error), 7000)) {
   if (busy) return false;
   setBusy(true);
   try {
     state = await invoke(command, args);
     return true;
   } catch (error) {
-    toast(errorText(error), 7000);
+    onError(error);
     // A failed update may still have changed something
     state = await invoke("state");
     return false;
@@ -56,7 +58,7 @@ async function run(command, args) {
 function setBusy(value) {
   busy = value;
   document.body.ariaBusy = String(value);
-  for (const node of document.querySelectorAll("#main .btn, #settings .btn, #settings input")) node.disabled = value;
+  for (const node of document.querySelectorAll("#main .btn, #settings .btn, #settings input, #dialog .btn, #dialog input, #dialog select")) node.disabled = value;
 }
 
 async function call(command, args) {
@@ -80,7 +82,7 @@ function render() {
 
   const newVersion = state.app_update;
   $("appUpdate").hidden = !newVersion;
-  $("version").textContent = t("version", state.version);
+  $("version").textContent = t("appVersion", state.version);
   $("appStatus").textContent = newVersion ? t("install", newVersion) : t("appCurrent");
   $("appStatus").className = newVersion ? "new" : "";
   $("appUpdate").querySelector("small").textContent = newVersion ? t("install", newVersion) : "";
@@ -100,10 +102,12 @@ function card(extension) {
   return el("section", { className: "card" },
     el("div", { className: "head" },
       icon ? el("img", { src: icon, alt: "" }) : el("span", { className: "placeholder" }, symbol("extension")),
-      el("div", {}, el("h2", { textContent: name, title: extension.description }), el("small", { textContent: repo })),
+      el("div", {}, el("h2", { textContent: name, title: extension.description }), el("small", { textContent: repo, title: repo }),
+        sourceText(extension.source) ? el("small", { textContent: sourceText(extension.source), title: sourceText(extension.source) }) : null),
       hasUpdate ? button("filled small", t("update"), async () => {
         if (await run("update", { repo })) toast(t("updated", name));
       }, "download") : null,
+      iconButton("tune", t("customSetup"), () => showSource(repo, name, extension.source)),
       iconButton("open_in_new", t("releases"), () => call("open_repo", { repo })),
       iconButton("delete", t("remove"), () => confirmRemove(extension))),
     error ? el("p", { className: "error", textContent: errorText(error) }) : null,
@@ -111,12 +115,20 @@ function card(extension) {
       .map((browser) => browserRow(extension, browser, packages[browser], updates[browser])));
 }
 
+function sourceText(source) {
+  if (source.kind === "folder") return [source.branch, source.path].filter(Boolean).join("/") || t("repositoryFolder");
+  if (source.tag) return t("fixedTo", source.tag);
+  return source.prerelease ? t("withPrereleases") : "";
+}
+
 function browserRow(extension, browser, installed, update) {
   let status, action;
+  const fromFolder = extension.source.kind === "folder";
   if (!installed) {
-    status = t("install", update);
+    status = t(fromFolder ? "newCommit" : "install", update);
   } else {
-    if (update) status = installed.version === update ? t("newBuild", update) : t("updateTo", update);
+    if (update && fromFolder) status = t("newCommit", update);
+    else if (update) status = installed.version === update ? t("newBuild", update) : t("updateTo", update);
     else if (installed.pending) status = t("pending");
     else if (!installed.set_up) status = t("notSetUp");
     else status = t(browser === "firefox" && !installed.signed ? "unsigned" : "ready");
@@ -128,7 +140,7 @@ function browserRow(extension, browser, installed, update) {
   }
   return el("div", { className: "row" },
     el("span", {}, BROWSERS[browser],
-      installed ? el("span", { className: "version", textContent: installed.version }) : null,
+      installed ? el("span", { className: "version", textContent: [installed.version, installed.commit].filter(Boolean).join(" · ") }) : null,
       el("small", { textContent: status, className: update || installed?.pending ? "new" : "" })),
     action);
 }
@@ -186,6 +198,104 @@ function showSteps(extension, browser) {
   ]);
 }
 
+/* Where an extension comes from. Also adds one that is not in the list yet.
+   `unbuilt` is the folder with code that has to be built first. */
+function showSource(input, name, source, problem, unbuilt) {
+  const known = new Set(state.extensions.map((extension) => extension.repo));
+  const isNew = !state.extensions.some((extension) => extension.repo === input);
+  const error = el("p", { className: "error", textContent: problem ?? "", hidden: !problem });
+  const showError = (reason) => { error.textContent = errorText(reason); error.hidden = false; };
+  const labelled = (label, field, note) =>
+    el("label", { className: "labelled" }, t(label), field, note ? el("small", { textContent: t(note) }) : null);
+  const suggested = (id, value, placeholder) => {
+    const list = el("datalist", { id: id + "List" });
+    const field = el("input", { className: "field", type: "text", value, placeholder, spellcheck: false, autocomplete: "off" });
+    field.setAttribute("list", list.id);
+    field.suggest = (values) => list.replaceChildren(...values.map((value) => el("option", { value })));
+    return [field, list];
+  };
+
+  const folder = source.kind === "folder" ? source : { branch: "", path: "", build: "" };
+  const fixed = source.kind === "release" ? source.tag : null;
+  const version = el("select", { className: "field" },
+    el("option", { value: "newest", textContent: t("newest") }),
+    el("option", { value: "prerelease", textContent: t("newestPrerelease") }),
+    fixed ? el("option", { value: "tag:" + fixed, textContent: fixed }) : null);
+  version.value = fixed ? "tag:" + fixed : source.prerelease ? "prerelease" : "newest";
+  const [branch, branches] = suggested("branch", folder.branch, t("defaultBranch"));
+  const [path, paths] = suggested("path", folder.path, t("detectFolder"));
+  const [build, builds] = suggested("build", folder.build, "npm ci && npm run build");
+
+  const releasePanel = el("div", {}, labelled("version", version, "versionNote"));
+  const folderPanel = el("div", {}, branches, paths, builds,
+    labelled("branch", branch), labelled("folder", path, "folderHint"), labelled("buildCommand", build, "buildNote"));
+
+  let loaded = {};
+  async function load(kind) {
+    const key = kind + (kind === "folder" ? branch.value : "");
+    if (loaded[key]) return;
+    loaded[key] = true;
+    try {
+      if (kind === "release") {
+        for (const { tag, date, prerelease } of await invoke("versions", { input })) {
+          if (tag === fixed) continue;
+          const day = date ? new Date(date).toLocaleDateString(language, { dateStyle: "medium" }) : "";
+          version.append(el("option", { value: "tag:" + tag, textContent: [tag, day, prerelease ? t("prerelease") : ""].filter(Boolean).join(" · ") }));
+        }
+      } else {
+        const found = await invoke("folders", { input, branch: branch.value, path: path.value || unbuilt || "" });
+        branch.suggest(found.branches);
+        path.suggest(found.folders.filter(Boolean));
+        if (found.build) {
+          build.placeholder = found.build;
+          build.suggest([found.build]);
+          // The code has to be built, so offer the usual way. Nothing runs before the button is pressed.
+          if (unbuilt != null && !build.value) build.value = found.build;
+        }
+      }
+    } catch (reason) {
+      loaded[key] = false;
+      if (error.hidden) showError(reason);
+    }
+  }
+  branch.addEventListener("change", () => load("folder"));
+
+  let kind = source.kind;
+  function show(next) {
+    kind = next;
+    releasePanel.hidden = kind !== "release";
+    folderPanel.hidden = kind !== "folder";
+    load(kind);
+  }
+  const choice = (value, label) => el("label", {},
+    el("input", { type: "radio", name: "source", value, checked: source.kind === value, onchange: () => show(value) }),
+    el("span", { textContent: t(label) }));
+
+  showDialog(t(isNew ? "addSetup" : "setupFor", name), [
+    el("div", { className: "segmented" }, choice("release", "release"), choice("folder", "repositoryFolder")),
+    releasePanel, folderPanel, error,
+  ], [
+    button("outlined", t("cancel"), closeDialog),
+    button("filled", t(isNew ? "add" : "apply"), async (event) => {
+      const chosen = kind === "folder"
+        ? { kind, branch: branch.value, path: path.value, build: build.value }
+        : { kind, prerelease: version.value === "prerelease", tag: version.value.startsWith("tag:") ? version.value.slice(4) : null };
+      error.hidden = true;
+      const label = event.currentTarget.querySelector("span");
+      const before = label.textContent;
+      label.textContent = t(kind === "folder" && build.value.trim() ? "building" : "working");
+      const worked = await run(isNew ? "add" : "set_source", isNew ? { input, source: chosen } : { repo: input, source: chosen }, showError);
+      label.textContent = before;
+      if (!worked) return;
+      closeDialog();
+      if (isNew) $("repo").value = "";
+      const added = state.extensions.find((extension) => !known.has(extension.repo));
+      toast(isNew ? t("added", added?.name) : t("applied", name));
+    }),
+  ]);
+  show(kind);
+}
+
 function confirmRemove({ repo, name }) {
   showDialog(t("removeTitle", name), [el("p", { textContent: t("removeNote") })], [
     button("outlined", t("cancel"), closeDialog),
@@ -210,7 +320,16 @@ $("toggle").addEventListener("click", () => showSettings($("settings").hidden));
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();
   const known = new Set(state.extensions.map((extension) => extension.repo));
-  if (await run("add", { input: $("repo").value })) {
+  const input = $("repo").value.trim();
+  const worked = await run("add", { input }, (error) => {
+    // Another setup may work where the automatic one did not
+    if (!SETUP_HELPS.includes(error?.code)) return toast(errorText(error), 7000);
+    const [, repo, branch = "", path = ""] = input.match(/([^/]+\/[^/?#]+)(?:\/tree\/([^/?#]+)\/?([^?#]*))?[^/]*$/) ?? [, input];
+    const needsBuild = error.code === "needsBuild";
+    const kind = branch || needsBuild ? "folder" : "release";
+    setTimeout(() => showSource(input, repo, { kind, branch, path: needsBuild ? "" : path, build: "", tag: null, prerelease: false }, errorText(error), needsBuild ? path : undefined));
+  });
+  if (worked) {
     $("repo").value = "";
     toast(t("added", state.extensions.find((extension) => !known.has(extension.repo))?.name));
   }

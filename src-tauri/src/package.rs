@@ -1,5 +1,6 @@
 //! Reads extension packages (zip, crx, xpi) and puts them into the storage folder.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use serde_json::Value;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::error::{Result, err};
+use crate::github::Browser;
 
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 const MAX_ICON: u64 = 512 * 1024;
@@ -17,23 +19,93 @@ pub struct Package<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,
     /// Folder inside the archive that holds manifest.json: "" or "folder/".
     root: String,
+    /// Usually manifest.json, some projects have another one for Firefox next to it
+    manifest_name: &'static str,
     manifest: Value,
 }
 
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
+        Self::open_first(bytes, |_| true)
+    }
+
+    /// Opens the extension closest to the top among the folders that qualify.
+    fn open_first(bytes: &'a [u8], qualifies: impl Fn(&str) -> bool) -> Result<Self> {
         // A crx file is a zip behind a signature header, which the zip reader skips.
         let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("badPackage", e))?;
-        let root = archive
+        let mut roots: Vec<String> = archive
             .file_names()
             .filter_map(|name| name.ok()?.strip_suffix("manifest.json").map(str::to_owned))
-            .filter(|root| root.is_empty() || root.ends_with('/'))
-            .min_by_key(|root| root.matches('/').count())
-            .ok_or_else(|| err("noManifest", ""))?;
-        let manifest = read_json(&mut archive, &format!("{root}manifest.json"))
-            .filter(|m| m["manifest_version"].is_number())
-            .ok_or_else(|| err("noManifest", ""))?;
-        Ok(Self { archive, root, manifest })
+            .filter(|root| (root.is_empty() || root.ends_with('/')) && qualifies(root))
+            .collect();
+        roots.sort_by_key(|root| root.matches('/').count());
+        for root in roots {
+            if let Some(manifest) = read_manifest(&mut archive, &format!("{root}manifest.json")) {
+                return Ok(Self { archive, root, manifest_name: "manifest.json", manifest });
+            }
+        }
+        Err(err("noManifest", ""))
+    }
+
+    /// Opens a folder in the archive of a repository, or the first extension inside that folder.
+    pub fn open_folder(bytes: &'a [u8], folder: &str, browser: Browser) -> Result<Self> {
+        let inside = |root: &str| {
+            let root = root.split_once('/').map_or("", |(_, path)| path);
+            folder.is_empty() || root.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+        };
+        let Self { mut archive, root, manifest_name, manifest } = Self::open_first(bytes, inside)?;
+        let names: &[&'static str] = match browser {
+            Browser::Chromium => &["manifest.chrome.json", "manifest-chrome.json", "manifest_chrome.json"],
+            Browser::Firefox => {
+                &["manifest.firefox.json", "manifest-firefox.json", "manifest_firefox.json", "manifest_ff.json"]
+            }
+        };
+        for manifest_name in names.iter().copied() {
+            if let Some(manifest) = read_manifest(&mut archive, &format!("{root}{manifest_name}")) {
+                return Ok(Self { archive, root, manifest_name, manifest });
+            }
+        }
+        Ok(Self { archive, root, manifest_name, manifest })
+    }
+
+    /// The folder in the repository, for packages from `open_folder`.
+    pub fn folder(&self) -> &str {
+        self.root.split_once('/').map_or("", |(_, folder)| folder.trim_end_matches('/'))
+    }
+
+    /// A file the extension needs that is not there, because the code has not been built.
+    pub fn missing_file(&self) -> Option<String> {
+        let files: HashSet<String> = self.archive.file_names().flatten().map(|n| n.to_lowercase()).collect();
+        let manifest = &self.manifest;
+        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let mut needed = vec![
+            manifest["background"]["service_worker"].clone(),
+            manifest["background"]["page"].clone(),
+            manifest["action"]["default_popup"].clone(),
+            manifest["browser_action"]["default_popup"].clone(),
+            manifest["options_ui"]["page"].clone(),
+        ];
+        needed.extend(list(&manifest["background"]["scripts"]));
+        for script in list(&manifest["content_scripts"]) {
+            needed.extend(list(&script["js"]));
+            needed.extend(list(&script["css"]));
+        }
+        needed.iter().filter_map(Value::as_str).find_map(|file| {
+            let path = file.split(['?', '#']).next()?.trim_start_matches("./").trim_start_matches('/');
+            let exists = path.is_empty() || files.contains(&format!("{}{path}", self.root).to_lowercase());
+            (!exists).then(|| file.to_owned())
+        })
+    }
+
+    /// Name of an entry in the installed extension. `None` if it is left out.
+    fn target_name(&self, name: &str) -> Option<String> {
+        let name = name.strip_prefix(&self.root)?;
+        match name {
+            "" => None,
+            name if name == self.manifest_name => Some("manifest.json".into()),
+            "manifest.json" => None,
+            name => Some(name.into()),
+        }
     }
 
     pub fn version(&self) -> String {
@@ -127,21 +199,30 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
+    fn target_names(&self) -> HashMap<String, String> {
+        let names = self.archive.file_names().flatten();
+        names.filter_map(|name| Some((name.to_string(), self.target_name(&name)?))).collect()
+    }
+
     fn extract(&mut self, target: &Path) -> Result<()> {
         fs::create_dir_all(target)?;
+        let names = self.target_names();
         let mut budget = MAX_UNPACKED;
         for i in 0..self.archive.len() {
             let mut entry = self.archive.by_index(i).map_err(|e| err("badPackage", e))?;
             if !entry.is_file() {
                 continue;
             }
-            let path = entry.enclosed_name().ok_or_else(|| err("badPackage", "unsafe path"))?;
-            let Ok(path) = path.strip_prefix(&self.root) else { continue };
-            // Store signatures; Chromium refuses to load a folder that contains them
-            if path.starts_with("_metadata") {
+            // Checks for paths that lead out of the folder
+            entry.enclosed_name().ok_or_else(|| err("badPackage", "unsafe path"))?;
+            let name = entry.name().map_err(|e| err("badPackage", e))?.into_owned();
+            let Some(name) = names.get(&name) else { continue };
+            // Chromium refuses to load a folder with other names that start like this,
+            // such as the store signatures in _metadata
+            if name.starts_with('_') && !name.starts_with("_locales/") {
                 continue;
             }
-            let path = target.join(path);
+            let path = target.join(name);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -172,15 +253,16 @@ impl<'a> Package<'a> {
             return Ok(());
         }
         let mut writer = ZipWriter::new(File::create(target)?);
+        let names = self.target_names();
         let mut budget = MAX_UNPACKED;
         for i in 0..self.archive.len() {
             let mut entry = self.archive.by_index(i).map_err(|e| err("badPackage", e))?;
             let name = entry.name().map_err(|e| err("badPackage", e))?.into_owned();
-            let Some(name) = name.strip_prefix(&self.root) else { continue };
-            if !entry.is_file() || name.is_empty() {
+            let Some(name) = names.get(&name) else { continue };
+            if !entry.is_file() {
                 continue;
             }
-            writer.start_file(name, SimpleFileOptions::default()).map_err(|e| err("io", e))?;
+            writer.start_file(name.as_str(), SimpleFileOptions::default()).map_err(|e| err("io", e))?;
             let written = copy_limited(&mut entry, &mut writer, budget)?;
             budget -= written;
         }
@@ -201,9 +283,38 @@ fn read_entry(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str, limit: u64) -
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
+fn read_manifest(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Value> {
+    // Websites also have a manifest.json, but without a manifest_version
+    read_json(archive, name).filter(|manifest| manifest["manifest_version"].is_number())
+}
+
 fn read_json(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Value> {
     let bytes = read_entry(archive, name, 8 * 1024 * 1024)?;
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
+pub fn file_names(bytes: &[u8]) -> Result<Vec<String>> {
+    let archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("badPackage", e))?;
+    Ok(archive.file_names().flatten().map(|name| name.to_string()).collect())
+}
+
+/// Unpacks the archive of a repository without its top folder.
+pub fn unpack_repo(bytes: &[u8], target: &Path) -> Result<()> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("badPackage", e))?;
+    let mut budget = MAX_UNPACKED;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| err("badPackage", e))?;
+        let path = entry.enclosed_name().ok_or_else(|| err("badPackage", "unsafe path"))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let path = target.join(path.components().skip(1).collect::<PathBuf>());
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        budget -= copy_limited(&mut entry, &mut File::create(&path)?, budget)?;
+    }
+    Ok(())
 }
 
 /// "folder/name" → "folder/name.suffix"
@@ -322,6 +433,41 @@ pub mod tests {
         let bytes = archive(&[("manifest.json", MANIFEST), ("../evil.js", "x")]);
         assert!(Package::open(&bytes).unwrap().unpack(&dir.join("chromium")).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opens_repository_folders() {
+        let manifest = |script: &str| {
+            format!(r#"{{"manifest_version":3,"name":"A","version":"1","content_scripts":[{{"js":["{script}"]}}]}}"#)
+        };
+        let (chrome, firefox) = (manifest("/js/a.js"), manifest("js/b.js?x"));
+        let bytes = archive(&[
+            ("repo-1/site/manifest.json", r#"{"name":"website"}"#),
+            ("repo-1/ext/src/manifest.json", &chrome),
+            ("repo-1/ext/src/manifest_ff.json", &firefox),
+            ("repo-1/ext/src/js/A.js", "a"),
+            ("repo-1/ext/src/_config.yml", ""),
+            ("repo-1/README.md", ""),
+        ]);
+        let mut package = Package::open_folder(&bytes, "", Browser::Chromium).unwrap();
+        assert_eq!(package.folder(), "ext/src");
+        assert_eq!(package.missing_file(), None);
+        let dir = temp("folder");
+        package.unpack(&dir.join("chromium")).unwrap();
+        assert!(dir.join("chromium/js/A.js").exists());
+        assert!(!dir.join("chromium/_config.yml").exists());
+
+        let mut package = Package::open_folder(&bytes, "ext/src", Browser::Firefox).unwrap();
+        assert_eq!(package.missing_file().as_deref(), Some("js/b.js?x"));
+        package.save(&dir.join("a.xpi")).unwrap();
+        let saved = fs::read(dir.join("a.xpi")).unwrap();
+        assert_eq!(Package::open(&saved).unwrap().missing_file().as_deref(), Some("js/b.js?x"));
+
+        let error = |folder| Package::open_folder(&bytes, folder, Browser::Chromium).err().unwrap().code;
+        assert_eq!(error("site"), "noManifest");
+        assert_eq!(error("ex"), "noManifest");
+        assert_eq!(Package::open_folder(&bytes, "ext", Browser::Chromium).unwrap().folder(), "ext/src");
         fs::remove_dir_all(dir).unwrap();
     }
 

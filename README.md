@@ -50,16 +50,33 @@ Firefox ESR, Developer Edition and Nightly can keep unsigned add-ons: set `xpins
 | -- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | 1  | **Updates from GitHub**    | Compares the files of the latest release, so rolling releases that keep the same tag (such as `latest`) are recognized too               |
 | 2  | **Chromium and Firefox**   | Picks the right download for each browser                                                                                                |
-| 3  | **Storage folder**         | Choose where extensions are stored. Existing ones move along                                                                             |
-| 4  | **Automatic checks**       | Hourly, daily, weekly or never. Updates can be installed right away                                                                      |
-| 5  | **Start with Windows**     | Optionally starts when you sign in, also on Linux                                                                                        |
-| 6  | **Runs in the background** | Optionally stays in the tray when you close the window and notifies you about updates                                                    |
-| 7  | **Minimize to tray**       | Optionally hides the minimized window in the tray (Windows)                                                                              |
-| 8  | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
-| 9  | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
-| 10 | **Languages**              | English and German, following the system                                                                                                 |
+| 3  | **Custom setup**           | Choose an older version, or follow the newest commit of a repository folder. See [Custom Setup](#custom-setup)                           |
+| 4  | **Storage folder**         | Choose where extensions are stored. Existing ones move along                                                                             |
+| 5  | **Automatic checks**       | Hourly, daily, weekly or never. Updates can be installed right away                                                                      |
+| 6  | **Start with Windows**     | Optionally starts when you sign in, also on Linux                                                                                        |
+| 7  | **Runs in the background** | Optionally stays in the tray when you close the window and notifies you about updates                                                    |
+| 8  | **Minimize to tray**       | Optionally hides the minimized window in the tray (Windows)                                                                              |
+| 9  | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
+| 10 | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
+| 11 | **Languages**              | English and German, following the system                                                                                                 |
 
 Only add repositories you trust. The checksum shows that a download is intact, not that the extension is harmless.
+
+## Custom Setup
+
+The sliders button on an extension decides where it comes from.
+
+| Source                 | What you get                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Release**            | The newest version (default), the newest including pre-releases, or a fixed older one that stays until you change it |
+| **Repository folder**  | The newest commit of a folder, for projects whose code is ahead of their releases                                   |
+
+- **Shortcut:** paste a link to a folder, such as `https://github.com/internetarchive/wayback-machine-webextension/tree/master/webextension`, to use that folder.
+- **No releases:** if the releases contain no extension, the repository itself is used.
+- **Several products:** if the latest release contains something else, older releases are searched for the extension.
+- **Build command:** some repositories only contain code that has to be built. The app notices this and suggests a command such as `npm ci && npm run build`, which usually needs [Node.js](https://nodejs.org). It runs in a temporary copy of the repository, again for every update.
+
+A build command runs the project's code on your computer. Only use it for projects you trust.
 
 ## Storage
 

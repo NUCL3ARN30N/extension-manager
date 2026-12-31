@@ -8,7 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::app_update;
 use crate::background;
 use crate::error::{Result, err};
-use crate::github::Browser;
+use crate::github::{self, Browser, Source};
 use crate::manager::{Data, Manager, Settings};
 use crate::system::{self, FirefoxBrowser};
 
@@ -36,8 +36,8 @@ pub fn state(manager: State<Manager>) -> Result<View> {
 }
 
 #[tauri::command(async)]
-pub fn add(manager: State<Manager>, input: String) -> Result<View> {
-    manager.add(&input)?;
+pub fn add(manager: State<Manager>, input: String, source: Option<Source>) -> Result<View> {
+    manager.add(&input, source)?;
     view(&manager)
 }
 
@@ -55,6 +55,55 @@ pub fn check(manager: State<Manager>) -> Result<View> {
 pub fn update(manager: State<Manager>, repo: String) -> Result<View> {
     manager.refresh(&repo, true)?;
     view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn set_source(manager: State<Manager>, repo: String, source: Source) -> Result<View> {
+    manager.set_source(&repo, source)?;
+    view(&manager)
+}
+
+#[derive(Serialize)]
+pub struct Version {
+    tag: String,
+    date: Option<String>,
+    prerelease: bool,
+}
+
+/// Releases with a file for one of the browsers that are turned on.
+#[tauri::command(async)]
+pub fn versions(manager: State<Manager>, input: String) -> Result<Vec<Version>> {
+    let (repo, _) = github::parse_repo(&input)?;
+    let browsers = manager.data().settings.browsers();
+    let releases = github::releases(&repo, 100)?;
+    Ok(releases
+        .into_iter()
+        .filter(|release| browsers.iter().any(|browser| release.asset_for(*browser).is_some()))
+        .map(|release| Version {
+            tag: release.tag_name,
+            date: release.published_at,
+            prerelease: release.prerelease,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+pub struct Folders {
+    branches: Vec<String>,
+    folders: Vec<String>,
+    build: Option<String>,
+}
+
+/// Suggestions for the folder of an extension.
+#[tauri::command(async)]
+pub fn folders(input: String, branch: String, path: String) -> Result<Folders> {
+    let (repo, _) = github::parse_repo(&input)?;
+    let files = github::files(&repo, branch.trim())?;
+    Ok(Folders {
+        branches: github::branches(&repo)?,
+        folders: github::folders_with(&files, "manifest.json"),
+        build: github::suggest_build(&files, path.trim().trim_matches('/')),
+    })
 }
 
 #[tauri::command(async)]
