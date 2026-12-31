@@ -42,6 +42,7 @@ fn main() {
             // The entry can also be changed outside the app
             let mut settings = manager.data().settings;
             let in_background = settings.background;
+            let needs_tray = settings.needs_tray();
             let autostart = system::autostart();
             if settings.autostart != autostart {
                 settings.autostart = autostart;
@@ -49,7 +50,7 @@ fn main() {
             }
             app.manage(manager);
 
-            background::create_tray(app.handle(), in_background)?;
+            background::create_tray(app.handle(), needs_tray)?;
             if !(in_background && std::env::args().any(|arg| arg == system::HIDDEN_FLAG)) {
                 background::show_window(app.handle());
             }
@@ -58,11 +59,21 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<Manager>().data().settings.background
-            {
-                api.prevent_close();
-                let _ = window.hide();
+            let settings = || window.state::<Manager>().data().settings;
+            match event {
+                WindowEvent::CloseRequested { api, .. } if settings().background => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // Minimizing arrives as a resize
+                WindowEvent::Resized(_)
+                    if cfg!(windows)
+                        && window.is_minimized().unwrap_or(false)
+                        && settings().minimize_to_tray =>
+                {
+                    let _ = window.hide();
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())

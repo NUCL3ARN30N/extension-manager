@@ -27,6 +27,8 @@ pub struct Settings {
     pub autostart: bool,
     /// Stay in the tray when the window is closed.
     pub background: bool,
+    /// Hide in the tray when the window is minimized. Windows only.
+    pub minimize_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -39,11 +41,16 @@ impl Default for Settings {
             auto_install: false,
             autostart: false,
             background: false,
+            minimize_to_tray: false,
         }
     }
 }
 
 impl Settings {
+    pub fn needs_tray(&self) -> bool {
+        self.background || self.minimize_to_tray
+    }
+
     fn browsers(&self) -> Vec<Browser> {
         let enabled = [(self.chromium, Browser::Chromium), (self.firefox, Browser::Firefox)];
         enabled.into_iter().filter_map(|(on, browser)| on.then_some(browser)).collect()

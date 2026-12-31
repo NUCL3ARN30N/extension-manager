@@ -54,9 +54,10 @@ Firefox ESR, Developer Edition and Nightly can keep unsigned add-ons: set `xpins
 | 4  | **Automatic checks**       | Hourly, daily, weekly or never. Updates can be installed right away                                                                      |
 | 5  | **Start with Windows**     | Optionally starts when you sign in, also on Linux                                                                                        |
 | 6  | **Runs in the background** | Optionally stays in the tray when you close the window and notifies you about updates                                                    |
-| 7  | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
-| 8  | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
-| 9  | **Languages**              | English and German, following the system                                                                                                 |
+| 7  | **Minimize to tray**       | Optionally hides the minimized window in the tray (Windows)                                                                              |
+| 8  | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
+| 9  | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
+| 10 | **Languages**              | English and German, following the system                                                                                                 |
 
 Only add repositories you trust. The checksum shows that a download is intact, not that the extension is harmless.
 

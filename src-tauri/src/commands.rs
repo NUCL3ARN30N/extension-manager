@@ -75,8 +75,8 @@ pub fn change_settings(app: AppHandle, manager: State<Manager>, settings: Settin
     if settings.autostart != current.autostart {
         system::set_autostart(settings.autostart)?;
     }
-    if settings.background != current.background && let Some(tray) = app.tray_by_id("main") {
-        tray.set_visible(settings.background).map_err(|e| err("io", e))?;
+    if settings.needs_tray() != current.needs_tray() && let Some(tray) = app.tray_by_id("main") {
+        tray.set_visible(settings.needs_tray()).map_err(|e| err("io", e))?;
     }
     manager.change_settings(settings)?;
     view(&manager)

@@ -29,6 +29,7 @@ const MESSAGES = {
     background: "Run in the background", backgroundNote: "Stays in the tray and keeps checking for updates when you close the window.",
     version: "Version $1", appCurrent: "Checks for new versions together with your extensions", upToDate: "You have the latest version",
     updating: "Downloading the update. The app restarts afterwards.",
+    minimize: "Minimize to tray", minimizeNote: "Hides the window in the tray instead of the taskbar when you minimize it.",
     startTitle: "Startup and tray", autostart: "Start with $1", autostartSystem: "the system",
     autostartNote: "Starts hidden in the tray if it runs in the background, otherwise with its window.",
     error_invalidRepo: "That is not a GitHub repository. Use a link such as github.com/owner/repository.",
@@ -77,6 +78,7 @@ const MESSAGES = {
     background: "Im Hintergrund ausführen", backgroundNote: "Bleibt beim Schließen des Fensters im Infobereich und sucht weiter nach Updates.",
     version: "Version $1", appCurrent: "Sucht zusammen mit deinen Erweiterungen nach neuen Versionen", upToDate: "Du hast die neueste Version",
     updating: "Das Update wird geladen. Danach startet die App neu.",
+    minimize: "In den Infobereich minimieren", minimizeNote: "Versteckt das Fenster beim Minimieren im Infobereich statt in der Taskleiste.",
     startTitle: "Start und Infobereich", autostart: "Mit $1 starten", autostartSystem: "dem System",
     autostartNote: "Startet versteckt im Infobereich, wenn die App im Hintergrund läuft, sonst mit Fenster.",
     error_invalidRepo: "Das ist kein GitHub-Repository. Verwende einen Link wie github.com/owner/repository.",
@@ -109,6 +111,7 @@ function translatePage() {
   for (const node of document.querySelectorAll("[data-i18n-label]")) {
     node.ariaLabel = node.title = t(node.dataset.i18nLabel);
   }
-  const system = navigator.userAgent.includes("Windows") ? "Windows" : t("autostartSystem");
-  document.getElementById("autostart").textContent = t("autostart", system);
+  const windows = navigator.userAgent.includes("Windows");
+  document.getElementById("autostart").textContent = t("autostart", windows ? "Windows" : t("autostartSystem"));
+  document.getElementById("minimizeRow").hidden = !windows;
 }
