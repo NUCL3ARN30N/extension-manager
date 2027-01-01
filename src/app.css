@@ -59,6 +59,8 @@ small { display: block; font-size: 12px; line-height: 16px; color: var(--t2); ma
   border-top: 1px solid var(--brd);
 }
 label.row { cursor: pointer; }
+.side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.card.off .head img { filter: grayscale(1); opacity: .5; }
 .card.row { margin-top: 16px; border: 1px solid var(--brd); }
 .row .version { color: var(--t2); margin-left: 6px; }
 .row .new { color: var(--acl); }

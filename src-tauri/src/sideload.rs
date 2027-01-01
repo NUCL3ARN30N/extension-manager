@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crx::{self, Key};
-use crate::error::Result;
+use crate::error::{Result, err};
 
 #[cfg(windows)]
 pub const REGISTRY: &str = r"Software\Google\Chrome\Extensions";
@@ -31,13 +31,13 @@ pub struct Direct {
 pub struct Sideload {
     /// Keys and packages. Not in the storage folder, which may be shared or synchronized.
     dir: PathBuf,
-    /// Below HKEY_CURRENT_USER
-    registry: String,
+    /// Below HKEY_CURRENT_USER. Without one, extensions are prepared but not offered to browsers.
+    registry: Option<String>,
 }
 
 impl Sideload {
-    pub fn new(dir: PathBuf, registry: &str) -> Self {
-        Self { dir, registry: registry.into() }
+    pub fn new(dir: PathBuf, registry: Option<&str>) -> Self {
+        Self { dir, registry: registry.map(str::to_owned) }
     }
 
     fn key_file(&self, id: &str) -> PathBuf {
@@ -52,22 +52,36 @@ impl Sideload {
         direct.asset == asset && self.package(direct).exists() && self.is_registered(&direct.id)
     }
 
+    fn load_key(&self, direct: &Direct) -> Option<Key> {
+        let key = Key::load(&fs::read(self.key_file(&direct.id)).ok()?).ok()?;
+        (key.id() == direct.id).then_some(key)
+    }
+
+    /// The public key for the manifest.json, which keeps the ID the same without a signature.
+    pub fn public_key(&self, id: &str) -> Result<String> {
+        Ok(Key::load(&fs::read(self.key_file(id))?)?.public_base64())
+    }
+
+    /// Returns an ID with a key: the previous one, or a new one if there is none or it is lost.
+    pub fn prepare(&self, previous: Option<&Direct>) -> Result<Direct> {
+        fs::create_dir_all(&self.dir)?;
+        if let Some(previous) = previous {
+            if self.load_key(previous).is_some() {
+                return Ok(previous.clone());
+            }
+            // Without its key it can only become a new extension
+            self.remove(previous)?;
+        }
+        let (key, private) = Key::generate()?;
+        fs::write(self.key_file(&key.id()), private)?;
+        Ok(Direct { id: key.id(), ..Default::default() })
+    }
+
     /// Offers the unpacked extension to the browsers, as an update if it was there before.
     pub fn install(&self, unpacked: &Path, previous: Option<&Direct>, asset: &str) -> Result<Direct> {
-        fs::create_dir_all(&self.dir)?;
-        let saved = previous.and_then(|p| Some((Key::load(&fs::read(self.key_file(&p.id)).ok()?).ok()?, p)));
-        let (key, version) = match saved {
-            Some((key, previous)) if key.id() == previous.id => (key, Some(previous.version.as_str())),
-            // Without its key it can only become a new extension
-            _ => {
-                if let Some(previous) = previous {
-                    self.remove(previous)?;
-                }
-                let (key, private) = Key::generate()?;
-                fs::write(self.key_file(&key.id()), private)?;
-                (key, None)
-            }
-        };
+        let prepared = self.prepare(previous)?;
+        let key = self.load_key(&prepared).ok_or_else(|| err("direct", "key"))?;
+        let version = Some(prepared.version.as_str()).filter(|version| !version.is_empty());
         let (bytes, version) = crx::pack(unpacked, &key, version)?;
         let direct = Direct { id: key.id(), version, asset: asset.into() };
         let file = self.package(&direct);
@@ -99,7 +113,6 @@ impl Sideload {
 #[cfg(windows)]
 mod registry {
     use super::*;
-    use crate::error::err;
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     /// Everything here deletes or changes keys, so never accept anything but an ID.
@@ -113,12 +126,13 @@ mod registry {
 
     impl Sideload {
         pub(super) fn is_registered(&self, id: &str) -> bool {
-            key_path(&self.registry, id)
-                .is_ok_and(|path| RegKey::predef(HKEY_CURRENT_USER).open_subkey(path).is_ok())
+            let Some(registry) = &self.registry else { return true };
+            key_path(registry, id).is_ok_and(|path| RegKey::predef(HKEY_CURRENT_USER).open_subkey(path).is_ok())
         }
 
         pub(super) fn register(&self, direct: &Direct, file: &Path) -> Result<()> {
-            let path = key_path(&self.registry, &direct.id)?;
+            let Some(registry) = &self.registry else { return Ok(()) };
+            let path = key_path(registry, &direct.id)?;
             let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(path)?;
             // Running browsers react to every change. The version comes last, because nothing
             // happens until it is higher.
@@ -128,7 +142,8 @@ mod registry {
         }
 
         pub(super) fn unregister(&self, id: &str) -> Result<()> {
-            match RegKey::predef(HKEY_CURRENT_USER).delete_subkey(key_path(&self.registry, id)?) {
+            let Some(registry) = &self.registry else { return Ok(()) };
+            match RegKey::predef(HKEY_CURRENT_USER).delete_subkey(key_path(registry, id)?) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             }
@@ -143,7 +158,7 @@ impl Sideload {
     }
 
     fn register(&self, _: &Direct, _: &Path) -> Result<()> {
-        Err(crate::error::err("direct", &self.registry))
+        Err(err("direct", self.registry.as_deref().unwrap_or_default()))
     }
 
     fn unregister(&self, _: &str) -> Result<()> {
@@ -169,7 +184,7 @@ mod tests {
             let text = format!(r#"{{"manifest_version":3,"name":"A","version":"{version}"}}"#);
             fs::write(extension.join("manifest.json"), text).unwrap();
         };
-        let sideload = Sideload::new(dir.join("direct"), &registry);
+        let sideload = Sideload::new(dir.join("direct"), Some(&registry));
         let value = |id: &str, name: &str| -> String {
             user.open_subkey(format!(r"{registry}\{id}")).unwrap().get_value(name).unwrap()
         };

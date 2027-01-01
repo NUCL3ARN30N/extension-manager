@@ -68,6 +68,32 @@ pub fn create_tray(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     tray.build(app)?.set_visible(visible)
 }
 
+/// Updates the window when something changes in the browsers.
+pub fn watch_browsers(app: AppHandle) {
+    thread::spawn(move || {
+        let manager = app.state::<Manager>();
+        if let Err(e) = manager.refresh_helper() {
+            eprintln!("helper: {e:?}");
+        }
+        let mut shown = None;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+            let mut data = manager.data();
+            if !visible || data.helper.is_none() {
+                continue;
+            }
+            let running = manager.add_browser_states(&mut data);
+            let states: Vec<_> = data.extensions.into_iter().map(|e| (e.repo, e.browser)).collect();
+            let current = Some((running, states));
+            if current != shown {
+                shown = current;
+                let _ = app.emit("changed", ());
+            }
+        }
+    });
+}
+
 /// Checks whenever the interval has passed, also when that happened while the app was closed.
 pub fn start_checks(app: AppHandle) {
     thread::spawn(move || {

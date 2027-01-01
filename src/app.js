@@ -58,7 +58,7 @@ async function run(command, args, onError = (error) => toast(errorText(error), 7
 function setBusy(value) {
   busy = value;
   document.body.ariaBusy = String(value);
-  for (const node of document.querySelectorAll("#main .btn, #settings .btn, #settings input, #dialog .btn, #dialog input, #dialog select")) node.disabled = value;
+  for (const node of document.querySelectorAll("#main .btn, #main .switch, #settings .btn, #settings input, #dialog .btn, #dialog input, #dialog select")) node.disabled = value;
 }
 
 async function call(command, args) {
@@ -88,9 +88,14 @@ function render() {
   $("appUpdate").querySelector("small").textContent = newVersion ? t("install", newVersion) : "";
   $("checkApp").textContent = t(newVersion ? "update" : "check");
 
+  $("helperRow").hidden = !state.can_switch;
+  $("helperStatus").textContent = !state.helper ? t("helperNote")
+    : state.connected ? t("helperProfiles", state.connected) : t("helperWaiting");
+
   $("storage").textContent = settings.storage;
   for (const input of document.querySelectorAll("#settings input")) {
-    if (input.type === "radio") input.checked = Number(input.value) === settings.interval;
+    if (input.name === "helper") input.checked = !!state.helper;
+    else if (input.type === "radio") input.checked = Number(input.value) === settings.interval;
     else input.checked = settings[input.name];
   }
 }
@@ -99,7 +104,8 @@ function card(extension) {
   const { repo, name, icon, packages, updates, error } = extension;
   const shown = Object.keys(BROWSERS).filter((browser) => state.settings[browser]);
   const hasUpdate = shown.some((browser) => updates[browser]);
-  return el("section", { className: "card" },
+  const off = extension.browser?.profiles && !extension.browser.on && !(shown.includes("firefox") && packages.firefox);
+  return el("section", { className: off ? "card off" : "card" },
     el("div", { className: "head" },
       icon ? el("img", { src: icon, alt: "" }) : el("span", { className: "placeholder" }, symbol("extension")),
       el("div", {}, el("h2", { textContent: name, title: extension.description }), el("small", { textContent: repo, title: repo }),
@@ -125,18 +131,27 @@ function browserRow(extension, browser, installed, update) {
   let status, action;
   const fromFolder = extension.source.kind === "folder";
   const direct = browser === "chromium" && extension.direct;
+  // What the helper reports from the browser
+  const inBrowser = browser === "chromium" ? extension.browser : null;
+  const found = inBrowser?.profiles > 0;
+  const setUp = installed?.set_up || found;
   if (!installed) {
     status = t(fromFolder ? "newCommit" : "install", update);
   } else {
     if (update && fromFolder) status = t("newCommit", update);
     else if (update) status = installed.version === update ? t("newBuild", update) : t("updateTo", update);
     else if (installed.pending) status = t("pending");
-    else if (!installed.set_up) status = t(direct ? "confirmInBrowser" : "notSetUp");
+    else if (!setUp) status = t(direct ? "confirmInBrowser" : "notSetUp");
+    else if (found && inBrowser.error) status = t("switchFailed");
+    else if (found && inBrowser.waiting && !state.connected) status = t("switchLater");
+    else if (found && !inBrowser.on) status = t(direct && !installed.set_up ? "confirmInBrowser" : "turnedOff");
+    else if (found && !inBrowser.waiting && inBrowser.enabled < inBrowser.profiles) status = t("partlyOn", `${inBrowser.enabled}/${inBrowser.profiles}`);
+    else if (!found && inBrowser && state.connected) status = t("notFound");
     else if (direct) status = t("installedDirectly");
     else status = t(browser === "firefox" && !installed.signed ? "unsigned" : "ready");
 
     const open = () => showSteps(extension, browser);
-    if (!installed.set_up) action = button("tonal small", t(direct ? "confirm" : "setUp"), open);
+    if (!setUp) action = button("tonal small", t(direct ? "confirm" : "setUp"), open);
     else if (installed.pending) action = button("tonal small", t("reload"), open);
     else action = iconButton("info", t("help"), open);
   }
@@ -144,12 +159,24 @@ function browserRow(extension, browser, installed, update) {
     el("span", {}, BROWSERS[browser],
       installed ? el("span", { className: "version", textContent: [installed.version, installed.commit].filter(Boolean).join(" · ") }) : null,
       el("small", { textContent: status, className: update || installed?.pending ? "new" : "" })),
-    action);
+    el("div", { className: "side" }, action, installed && setUp && browser === "chromium" ? powerSwitch(extension, found) : null));
+}
+
+/* Turns an extension on or off in the browser, or explains what that needs. */
+function powerSwitch({ repo, name, browser }, found) {
+  if (!state.can_switch || (state.helper && state.connected && !found)) return null;
+  if (!state.helper || !found) return iconButton("power_settings_new", t("turnOnOff"), showHelper);
+  const input = el("input", { className: "switch", type: "checkbox", checked: browser.on });
+  input.setAttribute("role", "switch");
+  input.ariaLabel = input.title = t(browser.on ? "turnOff" : "turnOn", name);
+  input.addEventListener("change", () => run("set_enabled", { repo, on: input.checked }));
+  return input;
 }
 
 /* ---- Dialogs ---- */
 
 function showDialog(title, content, actions) {
+  delete $("dialog").dataset.waiting;
   $("dialog").replaceChildren(
     el("h2", { textContent: title }), ...content.filter(Boolean),
     el("div", { className: "actions" }, ...actions));
@@ -166,6 +193,37 @@ function copyable(text, onOpen) {
       toast(t("copied"));
     }),
     onOpen ? iconButton("folder_open", t("openFolder"), onOpen) : null);
+}
+
+/* The helper extension: first what it is for, then how to enable it. */
+function showHelper() {
+  const names = state.direct_browsers.join(", ");
+  const install = async () => {
+    closeDialog();
+    if (await run("set_helper", { on: true })) showHelperSteps(!names);
+  };
+  if (state.helper) return showHelperSteps(!names);
+  showDialog(t("helperTitle"), [el("p", { textContent: t("helperIntro") }), el("p", { textContent: t("helperScope") })], [
+    button("outlined", t("cancel"), closeDialog),
+    button("filled", t("helperInstall"), install),
+  ]);
+}
+
+function showHelperSteps(byHand) {
+  const step = (text, extra) => el("li", {}, text, extra);
+  const page = step(t("openPage"), copyable("chrome://extensions"));
+  const steps = byHand
+    ? [page, step(t("developerMode")), step(t("loadUnpacked"), copyable(state.helper_path, () => call("reveal_helper")))]
+    : [step(t("helperAsk", state.direct_browsers.join(", "))), step(t("directEnable")), step(t("directLater"))];
+  showDialog(t("helperEnable"), [
+    el("ol", {}, ...steps),
+    el("p", { textContent: t("helperEveryProfile") }),
+    byHand ? null : el("p", {}, t("helperOther"), " ", el("button", {
+      className: "link", type: "button", textContent: t("loadByHand"),
+      onclick: () => { closeDialog(); showHelperSteps(true); },
+    })),
+  ], [button("filled", t("close"), closeDialog)]);
+  $("dialog").dataset.waiting = state.connected ? "" : "helper";
 }
 
 function showSteps(extension, browser) {
@@ -374,6 +432,11 @@ $("add").addEventListener("submit", async (event) => {
 $("check").addEventListener("click", () => run("check"));
 
 $("settings").addEventListener("change", ({ target }) => {
+  if (target.name === "helper") {
+    if (!target.checked) return run("set_helper", { on: false });
+    target.checked = false;
+    return showHelper();
+  }
   const value = target.type === "radio" ? Number(target.value) : target.checked;
   const settings = { ...state.settings, [target.name]: value };
   // One browser always stays on
@@ -407,7 +470,13 @@ $("openStorage").addEventListener("click", () => call("open_storage"));
 // Results of checks in the background
 window.__TAURI__.event.listen("changed", async () => {
   const latest = await invoke("state");
-  if (!busy) { state = latest; render(); }
+  if (busy) return;
+  state = latest;
+  render();
+  if (state.connected && $("dialog").open && $("dialog").dataset.waiting === "helper") {
+    closeDialog();
+    toast(t("helperConnected"));
+  }
 });
 
 (async () => {

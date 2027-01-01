@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::app_update;
 use crate::builder;
 use crate::error::{Error, Result, err};
+use crate::crx;
 use crate::github::{self, Browser, Release, Source};
+use crate::helper::{Helper, InBrowser, Switch};
 use crate::sideload::{Direct, Sideload};
 use crate::package::{Package, copy_dir, remove_dir};
 
@@ -72,6 +74,11 @@ pub struct Extension {
     pub packages: BTreeMap<Browser, Installed>,
     /// Set if the Chromium package is installed directly instead of being loaded by hand
     pub direct: Option<Direct>,
+    /// Turned on or off in the app
+    switched: Option<Switch>,
+    /// What the browsers report, filled in for the window
+    #[serde(skip_deserializing)]
+    pub browser: Option<InBrowser>,
     /// Newer versions found by the last check
     pub updates: BTreeMap<Browser, String>,
     /// Downloads that turned out not to work in a browser, by fingerprint
@@ -113,12 +120,15 @@ pub struct Data {
     pub last_check: u64,
     /// Newer version of the app itself, found by the last check
     pub app_update: Option<String>,
+    /// The extension that turns others on and off
+    pub helper: Option<Direct>,
 }
 
 pub struct Manager {
     file: PathBuf,
     /// Only if a browser on this computer supports it
     sideload: Option<Sideload>,
+    helper: Option<Helper>,
     data: Mutex<Data>,
     /// Held while downloading or touching the storage folder, so that these never overlap
     work: Mutex<()>,
@@ -147,6 +157,15 @@ fn package_path(storage: &Path, repo: &str, browser: Browser) -> PathBuf {
     }
 }
 
+/// The ID of the extension in Chromium browsers.
+fn browser_id(storage: &Path, extension: &Extension) -> Option<String> {
+    extension.packages.get(&Browser::Chromium)?;
+    match &extension.direct {
+        Some(direct) => Some(direct.id.clone()),
+        None => crx::unpacked_id(&package_path(storage, &extension.repo, Browser::Chromium)),
+    }
+}
+
 /// Deletes only what the manager created, and the parent folders if nothing else is in them.
 fn remove_files(storage: &Path, repo: &str) -> Result<()> {
     let dir = repo_dir(storage, repo);
@@ -172,13 +191,79 @@ impl Manager {
         if data.settings.storage.as_os_str().is_empty() {
             data.settings.storage = default_storage;
         }
-        Self { file, sideload: None, data: Mutex::new(data), work: Mutex::new(()) }
+        Self { file, sideload: None, helper: None, data: Mutex::new(data), work: Mutex::new(()) }
     }
 
     /// Installs new extensions directly from now on.
     pub fn with_sideload(mut self, sideload: Sideload) -> Self {
         self.sideload = Some(sideload);
         self
+    }
+
+    pub fn with_helper(mut self, helper: Helper) -> Self {
+        self.helper = Some(helper);
+        self
+    }
+
+    pub fn helper(&self) -> Option<&Helper> {
+        self.helper.as_ref()
+    }
+
+    /// Installs or removes the helper extension.
+    pub fn set_helper(&self, on: bool) -> Result<()> {
+        let _work = lock(&self.work);
+        let Some(helper) = &self.helper else { return Err(err("helper", "")) };
+        let previous = lock(&self.data).helper.clone();
+        let installed = if on {
+            Some(helper.install(previous.as_ref(), &std::env::current_exe()?)?)
+        } else {
+            if let Some(previous) = &previous {
+                helper.remove(previous)?;
+            }
+            None
+        };
+        self.change(|data| {
+            if installed.is_none() || previous.is_none() {
+                // A new helper would follow old switches again
+                data.extensions.iter_mut().for_each(|extension| extension.switched = None);
+            }
+            data.helper = installed;
+        })
+    }
+
+    /// Updates the helper after an update of the app, or removes what is left of it.
+    pub fn refresh_helper(&self) -> Result<()> {
+        if lock(&self.data).helper.is_some() {
+            return self.set_helper(true);
+        }
+        if let Some(helper) = &self.helper {
+            helper.clean_up();
+        }
+        Ok(())
+    }
+
+    /// Turns an extension on or off in all browser profiles that have the helper.
+    pub fn set_enabled(&self, repo: &str, on: bool) -> Result<()> {
+        if lock(&self.data).helper.is_none() {
+            return Err(err("helper", ""));
+        }
+        self.change(|data| {
+            if let Some(extension) = data.extensions.iter_mut().find(|e| e.repo == repo) {
+                let last = extension.switched.map_or(0, |switch| switch.revision);
+                extension.switched = Some(Switch { on, revision: now().max(last + 1) });
+            }
+        })
+    }
+
+    /// Adds what the browsers report. Returns how many profiles are connected.
+    pub fn add_browser_states(&self, data: &mut Data) -> usize {
+        let (Some(helper), Some(_)) = (&self.helper, &data.helper) else { return 0 };
+        let reports = helper.reports();
+        for extension in &mut data.extensions {
+            let id = browser_id(&data.settings.storage, extension);
+            extension.browser = id.map(|id| reports.state(&id, extension.switched));
+        }
+        reports.running
     }
 
     /// Brings the version in the browsers up to date with the storage folder.
@@ -213,6 +298,8 @@ impl Manager {
             package.set_up = false;
             package.pending = false;
         }
+        // It gets another ID, and switches only count for the old one
+        extension.switched = None;
         let mut result = Ok(());
         if on {
             extension.direct = Some(Direct::default());
@@ -248,6 +335,16 @@ impl Manager {
         let staging = self.file.with_extension("tmp");
         fs::write(&staging, json)?;
         fs::rename(staging, &self.file)?;
+        if let (Some(helper), Some(_)) = (&self.helper, &data.helper) {
+            let extensions: Vec<_> = data
+                .extensions
+                .iter()
+                .filter_map(|e| Some((browser_id(&data.settings.storage, e)?, e.switched)))
+                .collect();
+            if let Err(e) = helper.publish(&extensions) {
+                eprintln!("helper: {e:?}");
+            }
+        }
         Ok(result)
     }
 
@@ -428,6 +525,9 @@ impl Manager {
                             // The browser still points at the old folder
                             package.set_up = false;
                             package.pending = false;
+                            if *browser == Browser::Chromium {
+                                extension.switched = None;
+                            }
                         }
                     }
                 }
@@ -775,7 +875,7 @@ mod tests {
     fn switches_to_direct_and_back() {
         let dir = temp("direct");
         let registry = format!(r"Software\extension-manager-test-direct-{}", std::process::id());
-        let manager = manager(&dir).with_sideload(Sideload::new(dir.join("direct"), &registry));
+        let manager = manager(&dir).with_sideload(Sideload::new(dir.join("direct"), Some(&registry)));
         let manifest = r#"{"manifest_version":3,"name":"A","version":"1.0"}"#;
         fs::write(dir.join("a/o/ext/chromium/manifest.json"), manifest).unwrap();
         let state = || {

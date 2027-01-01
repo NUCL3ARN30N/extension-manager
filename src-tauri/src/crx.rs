@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::Value;
@@ -49,10 +50,13 @@ impl Key {
         [&PUBLIC_KEY_PREFIX, self.pair.public_key().as_ref()].concat()
     }
 
-    /// 32 letters from a to p, one for each half byte of the hash
     pub fn id(&self) -> String {
-        let hash = Sha256::digest(self.public());
-        hash[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
+        id_of(&self.public())
+    }
+
+    /// The form for "key" in a manifest.json
+    pub fn public_base64(&self) -> String {
+        BASE64_STANDARD.encode(self.public())
     }
 
     /// Wraps a zip in the signed header of version 3 of the format.
@@ -75,6 +79,38 @@ impl Key {
         crx.extend(zip);
         Ok(crx)
     }
+}
+
+/// 32 letters from a to p, one for each half byte of the hash
+fn id_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
+}
+
+/// The ID Chromium gives an extension that is loaded from this folder: from its key if it has
+/// one, or else from the path.
+pub fn unpacked_id(dir: &Path) -> Option<String> {
+    let text = fs::read(dir.join("manifest.json")).ok()?;
+    let manifest: Value = serde_json::from_slice(text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text)).ok()?;
+    if let Some(key) = manifest["key"].as_str() {
+        let lines = key.lines().filter(|line| !line.starts_with("-----"));
+        let plain: String = lines.flat_map(str::chars).filter(|c| !c.is_whitespace()).collect();
+        return Some(id_of(&BASE64_STANDARD.decode(plain).ok()?));
+    }
+    Some(id_of(&path_bytes(&dir.to_string_lossy())))
+}
+
+#[cfg(windows)]
+fn path_bytes(path: &str) -> Vec<u8> {
+    let mut path = path.replace('/', "\\");
+    if path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_uppercase();
+    }
+    path.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[cfg(not(windows))]
+fn path_bytes(path: &str) -> Vec<u8> {
+    path.as_bytes().to_vec()
 }
 
 /// A protocol buffer field with bytes.

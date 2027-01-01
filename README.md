@@ -54,14 +54,15 @@ Firefox ESR, Developer Edition and Nightly can keep unsigned add-ons: set `xpins
 | 1  | **Updates from GitHub**    | Compares the files of the latest release, so rolling releases that keep the same tag (such as `latest`) are recognized too               |
 | 2  | **Chromium and Firefox**   | Picks the right download for each browser                                                                                                |
 | 3  | **Custom setup**           | Choose an older version, or follow the newest commit of a repository folder. See [Custom Setup](#custom-setup)                           |
-| 4  | **Storage folder**         | Choose where extensions are stored. Existing ones move along                                                                             |
-| 5  | **Automatic checks**       | Hourly, daily, weekly or never. Updates can be installed right away                                                                      |
-| 6  | **Start with Windows**     | Optionally starts when you sign in, also on Linux                                                                                        |
-| 7  | **Runs in the background** | Optionally stays in the tray when you close the window and notifies you about updates                                                    |
-| 8  | **Minimize to tray**       | Optionally hides the minimized window in the tray (Windows)                                                                              |
-| 9  | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
-| 10 | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
-| 11 | **Languages**              | English and German, following the system                                                                                                 |
+| 4  | **On and off switches**    | Turn extensions on and off without opening the browser (Windows). See [On and Off](#on-and-off)                                          |
+| 5  | **Storage folder**         | Choose where extensions are stored. Existing ones move along                                                                             |
+| 6  | **Automatic checks**       | Hourly, daily, weekly or never. Updates can be installed right away                                                                      |
+| 7  | **Start with Windows**     | Optionally starts when you sign in, also on Linux                                                                                        |
+| 8  | **Runs in the background** | Optionally stays in the tray when you close the window and notifies you about updates                                                    |
+| 9  | **Minimize to tray**       | Optionally hides the minimized window in the tray (Windows)                                                                              |
+| 10 | **Checksums**              | Verifies the SHA-256 checksum that GitHub provides before installing anything                                                            |
+| 11 | **Updates itself**         | Tells you about new versions of the app and installs them with one click, after verifying the checksum                                   |
+| 12 | **Languages**              | English and German, following the system                                                                                                 |
 
 Only add repositories you trust. The checksum shows that a download is intact, not that the extension is harmless.
 
@@ -80,6 +81,17 @@ The sliders button on an extension decides where it comes from.
 - **Build command:** some repositories only contain code that has to be built. The app notices this and suggests a command such as `npm ci && npm run build`, which usually needs [Node.js](https://nodejs.org). It runs in a temporary copy of the repository, again for every update.
 
 A build command runs the project's code on your computer. Only use it for projects you trust.
+
+## On and Off
+
+Browsers only let an extension turn others on and off. The power button on an extension therefore installs a small helper extension first, which you enable once in every browser profile. After that, every extension has a switch.
+
+- **All profiles:** a switch applies to every profile with the helper. Profiles that are closed follow when they start.
+- **Changes in the browser:** what you switch in `chrome://extensions` shows up in the app and stays.
+- **Chrome and Edge:** load the helper by hand, as described in its dialog.
+- **Access:** the helper has the permission to manage extensions, but only reads and switches those in your list. It talks to the app through the [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) of the browser and sends nothing over the network. Its code is in [src-tauri/helper](src-tauri/helper).
+
+Turn it off in the settings under **Browsers** before you uninstall the app, which also removes the helper from the browser. A helper loaded by hand has to be removed there. Firefox does not offer this to extensions.
 
 ## Storage
 

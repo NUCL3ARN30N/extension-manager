@@ -7,6 +7,7 @@ mod commands;
 mod crx;
 mod error;
 mod github;
+mod helper;
 mod manager;
 mod package;
 mod sideload;
@@ -14,10 +15,14 @@ mod system;
 
 use tauri::{Manager as _, WindowEvent};
 
+use helper::Helper;
 use manager::Manager;
 use sideload::Sideload;
 
 fn main() {
+    if helper::is_host() {
+        return helper::run_host();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| background::show_window(app)))
         .plugin(tauri_plugin_dialog::init())
@@ -34,6 +39,9 @@ fn main() {
             commands::remove,
             commands::mark_set_up,
             commands::set_direct,
+            commands::set_helper,
+            commands::set_enabled,
+            commands::reveal_helper,
             commands::change_settings,
             commands::choose_storage,
             commands::open_storage,
@@ -48,8 +56,14 @@ fn main() {
             let storage = app.path().home_dir()?.join("Browser Extensions");
             let direct = config.with_file_name("direct");
             let mut manager = Manager::load(config, storage);
-            if !system::direct_browsers().is_empty() {
-                manager = manager.with_sideload(Sideload::new(direct, sideload::REGISTRY));
+            let registry = (!system::direct_browsers().is_empty()).then_some(sideload::REGISTRY);
+            if registry.is_some() {
+                manager = manager.with_sideload(Sideload::new(direct.clone(), registry));
+            }
+            if cfg!(windows) {
+                let dir = app.path().app_local_data_dir()?.join("helper");
+                let helper = Helper::new(dir, Sideload::new(direct, registry), &helper::HOST_REGISTRIES);
+                manager = manager.with_helper(helper);
             }
             if let Err(e) = system::repair_autostart() {
                 eprintln!("autostart: {e}");
@@ -70,6 +84,7 @@ fn main() {
                 background::show_window(app.handle());
             }
             app_update::clean_up();
+            background::watch_browsers(app.handle().clone());
             background::start_checks(app.handle().clone());
             Ok(())
         })

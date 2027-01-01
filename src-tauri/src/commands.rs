@@ -1,5 +1,7 @@
 //! What the window can ask for. Commands that change something return the new state.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -9,6 +11,7 @@ use crate::app_update;
 use crate::background;
 use crate::error::{Result, err};
 use crate::github::{self, Browser, Source};
+use crate::helper::Helper;
 use crate::manager::{Data, Manager, Settings};
 use crate::system::{self, InstalledBrowser};
 
@@ -21,11 +24,21 @@ pub struct View {
     firefox_browsers: Vec<InstalledBrowser>,
     /// Browsers that extensions can be installed into directly
     direct_browsers: Vec<String>,
+    /// Whether extensions can be turned on and off here
+    can_switch: bool,
+    /// Browser profiles that are connected with the helper
+    connected: usize,
+    helper_path: Option<PathBuf>,
 }
 
 fn view(manager: &Manager) -> Result<View> {
+    let mut data = manager.data();
+    let connected = manager.add_browser_states(&mut data);
     Ok(View {
-        data: manager.data(),
+        data,
+        can_switch: manager.helper().is_some(),
+        connected,
+        helper_path: manager.helper().map(Helper::folder),
         version: app_update::VERSION,
         language: if background::is_german() { "de" } else { "en" },
         firefox_browsers: system::firefox_browsers(),
@@ -125,6 +138,24 @@ pub fn mark_set_up(manager: State<Manager>, repo: String, browser: Browser) -> R
 pub fn set_direct(manager: State<Manager>, repo: String, on: bool) -> Result<View> {
     manager.set_direct(&repo, on)?;
     view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn set_helper(manager: State<Manager>, on: bool) -> Result<View> {
+    manager.set_helper(on)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn set_enabled(manager: State<Manager>, repo: String, on: bool) -> Result<View> {
+    manager.set_enabled(&repo, on)?;
+    view(&manager)
+}
+
+#[tauri::command(async)]
+pub fn reveal_helper(app: AppHandle, manager: State<Manager>) -> Result<()> {
+    let folder = manager.helper().map(Helper::folder).ok_or_else(|| err("helper", ""))?;
+    app.opener().reveal_item_in_dir(folder).map_err(|e| err("io", e))
 }
 
 #[tauri::command(async)]
